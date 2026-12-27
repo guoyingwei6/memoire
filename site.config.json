@@ -1,0 +1,75 @@
+{
+  "site": {
+    "title": "Memoire",
+    "author": "Memoire",
+    "description": "Turn your Apple Notes into a calm static website.",
+    "domain": "https://example.com",
+    "logoEmoji": "📌",
+    "rtl": false
+  },
+  "social": {
+    "twitter": "",
+    "instagram": "",
+    "github": "",
+    "youtube": "",
+    "mastodon": "",
+    "email": ""
+  },
+  "colors": {
+    "background": "#fffef2",
+    "text": "#000000",
+    "secondary": "#555555",
+    "link": "#DDA832"
+  },
+  "navigation": [
+    {
+      "icon": "🏠",
+      "label": "Home",
+      "href": "/"
+    },
+    {
+      "icon": "📒",
+      "label": "Blog",
+      "href": "/blog/"
+    },
+    {
+      "icon": "🎞️",
+      "label": "Photo",
+      "href": "/photo/"
+    },
+    {
+      "icon": "🎧",
+      "label": "Music",
+      "href": "/music/"
+    },
+    {
+      "icon": "📺",
+      "label": "Video",
+      "href": "/video/"
+    },
+    {
+      "icon": "🏷️",
+      "label": "Tags",
+      "href": "/tags/"
+    },
+    {
+      "icon": "🧰",
+      "label": "Archive",
+      "href": "/archive/"
+    },
+    {
+      "icon": "🧑‍💻",
+      "label": "About",
+      "href": "/about/about-me/"
+    }
+  ],
+  "features": {
+    "qrCode": false,
+    "tags": true,
+    "archive": true,
+    "previousNext": true,
+    "footer": true,
+    "metadata": false,
+    "folderName": false
+  }
+}

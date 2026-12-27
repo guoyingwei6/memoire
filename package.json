@@ -1,0 +1,48 @@
+{
+	"name": "memoire",
+	"private": true,
+	"version": "0.0.1",
+	"packageManager": "pnpm@9.15.9",
+	"type": "module",
+	"scripts": {
+		"predev": "pnpm run notes:prepare",
+		"dev": "vite dev --host",
+		"precheck": "pnpm run notes:prepare",
+		"prebuild": "pnpm run notes:prepare",
+		"build": "vite build",
+		"preview": "vite preview",
+		"notes:prepare": "node scripts/notes/build-content-from-export.mjs --in notes-export/public-notes.json --content content --clean true && node scripts/images/generate-responsive-media.mjs --content content",
+		"notes:export": "node scripts/notes/export-macos-notes.mjs --out notes-export/public-notes.json",
+		"notes:build-content": "pnpm run notes:prepare",
+		"notes:publish": "node scripts/notes/publish-macos-notes.mjs",
+		"notes:publish:push": "node scripts/notes/publish-macos-notes.mjs --push true",
+		"notes:agent:install": "node scripts/notes/manage-launchagent.mjs install",
+		"notes:agent:restart": "node scripts/notes/manage-launchagent.mjs restart",
+		"notes:agent:status": "node scripts/notes/manage-launchagent.mjs status",
+		"notes:agent:uninstall": "node scripts/notes/manage-launchagent.mjs uninstall",
+		"setup:macos-sync": "node scripts/notes/setup-macos-sync.mjs",
+		"shortcut:build": "node shortcuts/build.mjs",
+		"test": "node scripts/test-note-lock.js && node scripts/test-safe-links.js && node scripts/test-settings-auth.js && node scripts/test-navigation.js && node scripts/test-index-note.js && node scripts/test-index-allowlist.js && node scripts/test-content-policy.js && node scripts/test-search-feed.js && node scripts/test-markdown-features.js && node scripts/test-rss-feeds.js && node scripts/test-aliases.js && node scripts/test-publish-manifest.js && node scripts/test-responsive-media.js && node scripts/test-notes-exporter.js",
+		"test:build": "node scripts/test-build-output.js",
+		"prepare": "svelte-kit sync",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"verify": "pnpm test && pnpm check && pnpm run build && pnpm test:build",
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-static": "^3.0.10",
+		"@sveltejs/kit": "^2.50.1",
+		"@sveltejs/vite-plugin-svelte": "^6.2.4",
+		"@types/qrcode": "^1.5.6",
+		"heic-convert": "^2.1.0",
+		"sharp": "^0.35.3",
+		"svelte": "^5.48.2",
+		"svelte-check": "^4.3.5",
+		"typescript": "^5.9.3",
+		"vite": "^7.3.1"
+	},
+	"dependencies": {
+		"marked": "^17.0.1",
+		"qrcode": "^1.5.4"
+	}
+}

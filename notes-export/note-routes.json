@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "notes": {
+    "103bfddb-630b-4d5e-b37d-3c24cdaa49a1": {
+      "route": "/photo/food/",
+      "aliases": []
+    },
+    "4c7707fa-2677-48ef-b662-362dc6819de6": {
+      "route": "/photo/building/",
+      "aliases": []
+    },
+    "50de5098-0de7-4587-b7af-ecf55c1fff7d": {
+      "route": "/video/nature-scenery/",
+      "aliases": []
+    },
+    "6244e13d-2f0c-433a-be02-c2a6697a801f": {
+      "route": "/music/marry-you/",
+      "aliases": []
+    },
+    "a7345911-b519-4438-835c-006007f0b359": {
+      "route": "/photo/scenery/",
+      "aliases": []
+    },
+    "aa5fe646-a134-4ae2-abbe-faee43d148f7": {
+      "route": "/blog/mac-os-setting-preferences/",
+      "aliases": []
+    },
+    "d1dc7294-789e-44e1-ac27-e741ac376db8": {
+      "route": "/music/boku-ga-shinou-to-omottanowa/",
+      "aliases": []
+    },
+    "dc84bd47-e415-4adb-8979-5fcc19ee017f": {
+      "route": "/photo/life/",
+      "aliases": []
+    },
+    "f317c3dc-4bd1-474c-9370-2c1c821402af": {
+      "route": "/music/first-love/",
+      "aliases": []
+    },
+    "fa54b463-ad1e-4282-81b6-16c561a57bc2": {
+      "route": "/about/about-me/",
+      "aliases": []
+    }
+  }
+}

@@ -1,0 +1,75 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'guoyingwei6/memoire' || vars.ENABLE_GITHUB_PAGES == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Configure GitHub Pages origin and base path
+        run: |
+          node --input-type=module <<'EOF'
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+
+          const fullRepo = process.env.GITHUB_REPOSITORY || '';
+          const [owner, repo] = fullRepo.split('/');
+          if (!owner || !repo) {
+            throw new Error(`Invalid GITHUB_REPOSITORY: "${fullRepo}"`);
+          }
+          const lowerOwner = owner.toLowerCase();
+          const isUserSite = repo.toLowerCase() === `${lowerOwner}.github.io`;
+          const basePath = isUserSite ? '' : `/${repo}`;
+          const domain = `https://${lowerOwner}.github.io${basePath}`;
+
+          const config = JSON.parse(readFileSync('site.config.json', 'utf8'));
+          config.site.domain = domain;
+          writeFileSync('site.config.json', `${JSON.stringify(config, null, 2)}\n`);
+          appendFileSync(process.env.GITHUB_ENV, `BASE_PATH=${basePath}\n`);
+          EOF
+
+      - name: Build and verify
+        run: pnpm verify
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,642 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const distDir = path.join(__dirname, 'dist');
+const jsDir = path.join(__dirname, 'js');
+const cherriSrcPath = path.join(__dirname, 'memoire-sync.cherri');
+const generatedCherriPath = path.join(distDir, 'memoire-sync.generated.cherri');
+const unsignedShortcutPath = path.join(distDir, 'Memoire-Sync.unsigned.shortcut');
+const signedShortcutPath = path.join(distDir, 'Memoire-Sync.shortcut');
+
+const cherriBin = process.env.CHERRI_BIN || path.join(os.homedir(), '.local', 'bin', 'cherri');
+const plutilBin = '/usr/bin/plutil';
+const shortcutsBin = '/usr/bin/shortcuts';
+const signMode = process.env.MEMOIRE_SIGN_MODE || 'people-who-know-me';
+const ALLOWED_SIGN_MODES = new Set(['people-who-know-me', 'anyone']);
+const skipLocalConfig = process.env.MEMOIRE_SKIP_LOCAL_CONFIG === '1';
+
+const shortcutsDbPath = path.join(os.homedir(), 'Library', 'Shortcuts', 'Shortcuts.sqlite');
+const DEFAULT_LOCAL_ROOT_FOLDER = 'Memoire';
+
+const DEFAULT_APP_INTENT_DESCRIPTOR = {
+	TeamIdentifier: '0000000000',
+	BundleIdentifier: 'com.apple.mobilenotes',
+	Name: '备忘录',
+	AppIntentIdentifier: 'NoteEntity',
+	ActionRequiresAppInstallation: true
+};
+
+const NOTE_PROP_SPECS = {
+	rootMarkdownBody: { kind: 'text', propertyName: 'Markdown Body', propertyIdentifier: 'markdownStringContent', allowedVars: ['noteObj'] },
+	allTitle: { kind: 'text', propertyName: 'Name', propertyIdentifier: 'title', allowedVars: ['Repeat Item'] },
+	allFolder: { kind: 'text', propertyName: 'Folder', propertyIdentifier: 'folder', allowedVars: ['Repeat Item'] },
+	allCreationDate: { kind: 'date', propertyName: 'Creation Date', propertyIdentifier: 'creationDate', allowedVars: ['Repeat Item'] },
+	allModificationDate: { kind: 'date', propertyName: 'Last Modified Date', propertyIdentifier: 'modificationDate', allowedVars: ['Repeat Item'] },
+	allPinned: {
+		kind: 'text',
+		propertyName: 'Pinned',
+		propertyIdentifier: 'isPinned',
+		coerceClass: 'WFNumberContentItem',
+		allowedVars: ['Repeat Item']
+	},
+	allTags: { kind: 'text', propertyName: 'Tags', propertyIdentifier: 'tags', allowedVars: ['Repeat Item'] },
+	noteMarkdownBody: { kind: 'text', propertyName: 'Markdown Body', propertyIdentifier: 'markdownStringContent', allowedVars: ['noteObj'] }
+};
+
+const CFG_PATCH_KEYS = ['token', 'owner', 'repo', 'branch', 'proxy', 'bot_name', 'bot_email', 'root_folder'];
+const ENV_CFG_MAP = {
+	token: 'MEMOIRE_GITHUB_TOKEN',
+	owner: 'MEMOIRE_GITHUB_OWNER',
+	repo: 'MEMOIRE_GITHUB_REPO',
+	branch: 'MEMOIRE_GITHUB_BRANCH',
+	proxy: 'MEMOIRE_API_PROXY',
+	bot_name: 'MEMOIRE_BOT_NAME',
+	bot_email: 'MEMOIRE_BOT_EMAIL',
+	root_folder: 'MEMOIRE_ROOT_FOLDER'
+};
+
+const DISALLOWED_V27_ACTIONS = new Set([
+	'is.workflow.actions.additemtolist',
+	'is.workflow.actions.prependitemtolist',
+	'is.workflow.actions.insertitemtolist',
+	'is.workflow.actions.findvpns',
+	'is.workflow.actions.getcurrentvpn'
+]);
+
+function makePropAggrandizement(propertyName, propertyIdentifier) {
+	return {
+		Type: 'WFPropertyVariableAggrandizement',
+		PropertyName: propertyName,
+		PropertyUserInfo: {
+			WFLinkEntityContentPropertyUserInfoPropertyIdentifier: propertyIdentifier
+		}
+	};
+}
+
+function makeCoercionAggrandizement(coercionItemClass) {
+	return {
+		Type: 'WFCoercionVariableAggrandizement',
+		CoercionItemClass: coercionItemClass
+	};
+}
+
+function readLocalInputs() {
+	if (skipLocalConfig) {
+		return { minClientVersion: null, configSource: null, config: {} };
+	}
+
+	const pyScript = `
+import json, os, plistlib, sqlite3, sys
+
+shortcuts_db = sys.argv[1]
+
+def extract_literal_text(val):
+    if isinstance(val, str):
+        return val
+    if isinstance(val, dict):
+        v = val.get("Value")
+        if isinstance(v, dict) and not v.get("attachmentsByRange") and isinstance(v.get("string"), str):
+            return v.get("string")
+    return None
+
+def input_matches_uuid(params, expected_uuid):
+    if not expected_uuid:
+        return False
+    wf_input = params.get("WFInput")
+    if not isinstance(wf_input, dict):
+        return False
+    val = wf_input.get("Value")
+    return isinstance(val, dict) and val.get("OutputUUID") == expected_uuid
+
+def read_modern_shortcut_cfg(cur, name, include_blog_vars):
+    cur.execute("SELECT Z_PK, ZMINIMUMCLIENTVERSION FROM ZSHORTCUT WHERE ZNAME = ?", (name,))
+    row = cur.fetchone()
+    if not row:
+        return None, None
+    pk, min_ver = row
+    cur.execute("SELECT ZDATA FROM ZSHORTCUTACTIONS WHERE ZSHORTCUT = ?", (pk,))
+    arow = cur.fetchone()
+    if not arow or not arow[0]:
+        return {}, min_ver
+    actions = plistlib.loads(arow[0])
+    var_map = {
+        "github_token": "token",
+        "github_owner": "owner",
+        "api_proxy": "proxy",
+        "bot_name": "bot_name",
+        "bot_email": "bot_email",
+    }
+    if include_blog_vars:
+        var_map["github_repo"] = "repo"
+        var_map["github_branch"] = "branch"
+        var_map["root_folder"] = "root_folder"
+    cfg = {}
+    last_text = None
+    last_text_uuid = None
+    for act in actions:
+        ident = act.get("WFWorkflowActionIdentifier")
+        params = act.get("WFWorkflowActionParameters", {})
+        if ident == "is.workflow.actions.gettext":
+            last_text = extract_literal_text(params.get("WFTextActionText"))
+            last_text_uuid = params.get("UUID")
+        elif ident == "is.workflow.actions.setvariable":
+            vname = params.get("WFVariableName")
+            if vname in var_map and isinstance(last_text, str) and input_matches_uuid(params, last_text_uuid):
+                stripped = last_text.strip()
+                if stripped:
+                    cfg[var_map[vname]] = stripped
+            last_text = None
+            last_text_uuid = None
+        else:
+            last_text = None
+            last_text_uuid = None
+    return cfg, min_ver
+
+config = {}
+config_source = None
+min_client_version = None
+
+if os.path.exists(shortcuts_db):
+    con = sqlite3.connect(f"file:{shortcuts_db}?mode=ro", uri=True)
+    cur = con.cursor()
+    cfg_memoire, ver_memoire = read_modern_shortcut_cfg(cur, "Memoire-Sync", True)
+    if cfg_memoire is not None:
+        config = cfg_memoire
+        config_source = "Memoire-Sync"
+        min_client_version = ver_memoire
+    con.close()
+
+print(json.dumps({
+    "minClientVersion": min_client_version,
+    "configSource": config_source,
+    "config": config
+}, ensure_ascii=False))
+`;
+
+	let rawOut;
+	try {
+		rawOut = execFileSync('python3', ['-c', pyScript, shortcutsDbPath], {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe']
+		});
+	} catch (err) {
+		throw new Error(`Failed to read local Shortcuts database (exit=${err?.status ?? 'unknown'}). No secret values were printed.`);
+	}
+	try {
+		return JSON.parse(rawOut);
+	} catch {
+		throw new Error('Failed to parse local configuration payload.');
+	}
+}
+
+function mergeEnvConfig(baseConfig) {
+	const merged = { ...(baseConfig || {}) };
+	const envKeys = [];
+	for (const [key, envName] of Object.entries(ENV_CFG_MAP)) {
+		const raw = process.env[envName];
+		if (typeof raw === 'string' && raw.trim().length > 0) {
+			merged[key] = raw.trim();
+			envKeys.push(key);
+		}
+	}
+	return { config: merged, envKeys };
+}
+
+function getTokenVarName(wfInput) {
+	if (!wfInput || typeof wfInput !== 'object') return null;
+	if (wfInput.WFSerializationType === 'WFTextTokenAttachment') {
+		return wfInput.Value?.VariableName || null;
+	}
+	if (
+		wfInput.WFSerializationType === 'WFTextTokenString' &&
+		wfInput.Value?.string === '\uFFFC'
+	) {
+		return wfInput.Value?.attachmentsByRange?.['{0, 1}']?.VariableName || null;
+	}
+	return null;
+}
+
+function validateActions(actions) {
+	const groupStack = [];
+	const seenUUIDs = new Set();
+	let filterNotesCount = 0;
+
+	const checkTokenRefs = (node, actionIndex) => {
+		if (!node || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const item of node) checkTokenRefs(item, actionIndex);
+			return;
+		}
+		if (node.OutputUUID && typeof node.OutputUUID === 'string') {
+			if (!seenUUIDs.has(node.OutputUUID)) {
+				throw new Error(
+					`Action ${actionIndex} references OutputUUID ${node.OutputUUID} before it is defined.`
+				);
+			}
+		}
+		for (const val of Object.values(node)) {
+			checkTokenRefs(val, actionIndex);
+		}
+	};
+
+	for (let i = 0; i < actions.length; i++) {
+		const action = actions[i];
+		const ident = action.WFWorkflowActionIdentifier;
+		const params = action.WFWorkflowActionParameters || {};
+
+		if (DISALLOWED_V27_ACTIONS.has(ident)) {
+			throw new Error(`Disallowed v27-only action found at index ${i}: ${ident}`);
+		}
+
+		if (ident === 'is.workflow.actions.filter.notes') {
+			filterNotesCount++;
+			if (Object.hasOwn(params, 'WFContentItemFilter')) {
+				throw new Error(`filter.notes at index ${i} must not contain WFContentItemFilter (folder UUID/static predicate binding is forbidden).`);
+			}
+		}
+
+		if (ident === 'is.workflow.actions.hash' && params.WFHashType !== 'MD5') {
+			throw new Error(
+				`Hash action at index ${i} must use WFHashType "MD5", got ${JSON.stringify(params.WFHashType)}.`
+			);
+		}
+
+		if (
+			(ident === 'is.workflow.actions.gethtmlfromrichtext' ||
+				ident === 'is.workflow.actions.detect.images') &&
+			params.WFInput?.WFSerializationType !== 'WFTextTokenAttachment'
+		) {
+			throw new Error(
+				`Action ${ident} at index ${i} must pass WFInput as WFTextTokenAttachment, got ${JSON.stringify(params.WFInput?.WFSerializationType)}.`
+			);
+		}
+
+		if (ident === 'is.workflow.actions.image.convert' && params.WFImageFormat === 'JPEG') {
+			throw new Error(`Redundant WFImageFormat "JPEG" remained on image.convert at index ${i}.`);
+		}
+
+		if (ident === 'is.workflow.actions.format.filesize') {
+			const sizeRef = getTokenVarName(params.WFFileSize);
+			if (sizeRef && /^Repeat Item(?: \d+)?$/.test(sizeRef)) {
+				throw new Error(`format.filesize at index ${i} must not reference ${sizeRef} directly.`);
+			}
+		}
+
+		checkTokenRefs(params, i);
+
+		if (params.GroupingIdentifier && typeof params.WFControlFlowMode === 'number') {
+			if (params.WFControlFlowMode === 0) {
+				groupStack.push({ id: params.GroupingIdentifier, ident, index: i });
+			} else if (params.WFControlFlowMode === 1) {
+				const top = groupStack[groupStack.length - 1];
+				if (!top || top.id !== params.GroupingIdentifier) {
+					throw new Error(
+						`Control-flow mismatch (else/case) at action ${i} for group ${params.GroupingIdentifier}.`
+					);
+				}
+			} else if (params.WFControlFlowMode === 2) {
+				const top = groupStack.pop();
+				if (!top || top.id !== params.GroupingIdentifier) {
+					throw new Error(
+						`Control-flow mismatch (end) at action ${i} for group ${params.GroupingIdentifier}.`
+					);
+				}
+			}
+		}
+
+		if (params.UUID && typeof params.UUID === 'string') {
+			seenUUIDs.add(params.UUID);
+		}
+	}
+
+	if (groupStack.length > 0) {
+		throw new Error(`Unclosed control-flow groups remaining: ${JSON.stringify(groupStack)}`);
+	}
+	if (filterNotesCount !== 1) {
+		throw new Error(`Expected exactly 1 filter.notes action, got ${filterNotesCount}.`);
+	}
+}
+
+function patchWorkflow(workflow, localInputs, mergedConfig) {
+	const actions = workflow.WFWorkflowActions;
+	if (!Array.isArray(actions)) {
+		throw new Error('Generated workflow is missing WFWorkflowActions.');
+	}
+
+	const appIntentDescriptor = structuredClone(DEFAULT_APP_INTENT_DESCRIPTOR);
+
+	let allFilterPatched = 0;
+	let makeHtmlRootPatched = 0;
+	let makeHtmlNotePatched = 0;
+	let repeatAttachmentsPatched = 0;
+	let detectImagesPatched = 0;
+	const propsPatched = new Map();
+	const cfgPatched = new Map();
+	const injectedCfgKeys = [];
+	const removeIndices = new Set();
+
+	for (let i = 0; i < actions.length; i++) {
+		const action = actions[i];
+		if (action.WFWorkflowActionIdentifier !== 'is.workflow.actions.comment') continue;
+		const text = action.WFWorkflowActionParameters?.WFCommentActionText;
+		if (typeof text !== 'string') continue;
+
+		if (text.startsWith('MOIRE_PATCH_CFG:')) {
+			const key = text.slice('MOIRE_PATCH_CFG:'.length);
+			if (!CFG_PATCH_KEYS.includes(key)) {
+				throw new Error(`Unknown config patch marker: ${text}`);
+			}
+			const target = actions[i + 1];
+			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.gettext') {
+				throw new Error(`Expected gettext after ${text} at index ${i}.`);
+			}
+			const val = mergedConfig?.[key];
+			if (typeof val === 'string' && val.length > 0) {
+				target.WFWorkflowActionParameters ||= {};
+				target.WFWorkflowActionParameters.WFTextActionText = val;
+				injectedCfgKeys.push(key);
+			}
+			cfgPatched.set(key, (cfgPatched.get(key) || 0) + 1);
+			removeIndices.add(i);
+		} else if (text === 'MOIRE_PATCH_ALL_FILTER_NOTES') {
+			const target = actions[i + 1];
+			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.filter.notes') {
+				throw new Error(`Expected filter.notes after ${text} at index ${i}.`);
+			}
+			const p = (target.WFWorkflowActionParameters ||= {});
+			p.AppIntentDescriptor = structuredClone(appIntentDescriptor);
+			delete p.WFContentItemFilter;
+			p.WFContentItemLimitEnabled = false;
+			delete p.WFContentItemLimitNumber;
+			allFilterPatched++;
+			removeIndices.add(i);
+		} else if (text === 'MOIRE_PATCH_MAKE_HTML:root' || text === 'MOIRE_PATCH_MAKE_HTML:note') {
+			const target = actions[i + 1];
+			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.gethtmlfromrichtext') {
+				throw new Error(`Expected gethtmlfromrichtext after ${text} at index ${i}.`);
+			}
+			const varName = getTokenVarName(target.WFWorkflowActionParameters?.WFInput);
+			if (varName !== 'noteObj') {
+				throw new Error(`Expected noteObj WFInput in gethtmlfromrichtext at index ${i + 1}, got ${JSON.stringify(varName)}.`);
+			}
+			target.WFWorkflowActionParameters.WFInput = {
+				Value: {
+					VariableName: 'noteObj',
+					Type: 'Variable'
+				},
+				WFSerializationType: 'WFTextTokenAttachment'
+			};
+			if (text.endsWith(':root')) makeHtmlRootPatched++;
+			else makeHtmlNotePatched++;
+			removeIndices.add(i);
+		} else if (text === 'MOIRE_PATCH_REPEAT_ATTACHMENTS') {
+			const target = actions[i + 1];
+			if (
+				!target ||
+				target.WFWorkflowActionIdentifier !== 'is.workflow.actions.repeat.each' ||
+				target.WFWorkflowActionParameters?.WFControlFlowMode !== 0
+			) {
+				throw new Error(`Expected repeat.each start after ${text} at index ${i}.`);
+			}
+			const varName = getTokenVarName(target.WFWorkflowActionParameters?.WFInput);
+			if (varName !== 'noteObj') {
+				throw new Error(`Expected noteObj WFInput in repeat.each at index ${i + 1}, got ${JSON.stringify(varName)}.`);
+			}
+			target.WFWorkflowActionParameters.WFInput = {
+				Value: {
+					VariableName: 'noteObj',
+					Type: 'Variable',
+					Aggrandizements: [makePropAggrandizement('Attachments', 'attachments')]
+				},
+				WFSerializationType: 'WFTextTokenAttachment'
+			};
+			repeatAttachmentsPatched++;
+			removeIndices.add(i);
+		} else if (text === 'MOIRE_PATCH_DETECT_IMAGES') {
+			const target = actions[i + 1];
+			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.detect.images') {
+				throw new Error(`Expected detect.images after ${text} at index ${i}.`);
+			}
+			const varName = getTokenVarName(target.WFWorkflowActionParameters?.WFInput);
+			if (!varName || !/^Repeat Item(?: \d+)?$/.test(varName)) {
+				throw new Error(`Expected Repeat Item WFInput in detect.images at index ${i + 1}, got ${JSON.stringify(varName)}.`);
+			}
+			target.WFWorkflowActionParameters.WFInput = {
+				Value: {
+					VariableName: varName,
+					Type: 'Variable'
+				},
+				WFSerializationType: 'WFTextTokenAttachment'
+			};
+			detectImagesPatched++;
+			removeIndices.add(i);
+		} else if (text.startsWith('MOIRE_PATCH_NOTE_PROP:')) {
+			const propId = text.slice('MOIRE_PATCH_NOTE_PROP:'.length);
+			const spec = NOTE_PROP_SPECS[propId];
+			if (!spec) {
+				throw new Error(`Unknown note property patch marker: ${text}`);
+			}
+			const target = actions[i + 1];
+			if (spec.kind === 'text') {
+				if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.gettext') {
+					throw new Error(`Expected gettext after ${text} at index ${i}.`);
+				}
+				const tokenRef =
+					target.WFWorkflowActionParameters?.WFTextActionText?.Value?.attachmentsByRange?.['{0, 1}'];
+				if (!tokenRef || !spec.allowedVars.includes(tokenRef.VariableName)) {
+					throw new Error(`Unexpected variable in gettext for ${propId} at index ${i + 1}.`);
+				}
+				const aggs = [makePropAggrandizement(spec.propertyName, spec.propertyIdentifier)];
+				if (spec.coerceClass) {
+					aggs.push(makeCoercionAggrandizement(spec.coerceClass));
+				}
+				tokenRef.Aggrandizements = aggs;
+			} else {
+				if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.format.date') {
+					throw new Error(`Expected format.date after ${text} at index ${i}.`);
+				}
+				const p = target.WFWorkflowActionParameters;
+				const tokenRef = p?.WFDate?.Value?.attachmentsByRange?.['{0, 1}'];
+				if (!tokenRef || !spec.allowedVars.includes(tokenRef.VariableName)) {
+					throw new Error(`Unexpected variable in format.date for ${propId} at index ${i + 1}.`);
+				}
+				tokenRef.Aggrandizements = [
+					makePropAggrandizement(spec.propertyName, spec.propertyIdentifier)
+				];
+				p.WFDateFormatStyle = 'ISO 8601';
+				p.WFISO8601IncludeTime = true;
+				delete p.WFTimeFormatStyle;
+			}
+			propsPatched.set(propId, (propsPatched.get(propId) || 0) + 1);
+			removeIndices.add(i);
+		} else if (!text.startsWith('Memoire-Sync Setup')) {
+			removeIndices.add(i);
+		}
+	}
+
+	if (allFilterPatched !== 1) throw new Error(`Expected 1 all-notes filter patch, got ${allFilterPatched}.`);
+	if (makeHtmlRootPatched !== 1) throw new Error(`Expected 1 root makeHTML patch, got ${makeHtmlRootPatched}.`);
+	if (makeHtmlNotePatched !== 1) throw new Error(`Expected 1 note makeHTML patch, got ${makeHtmlNotePatched}.`);
+	if (repeatAttachmentsPatched !== 1) throw new Error(`Expected 1 repeat attachments patch, got ${repeatAttachmentsPatched}.`);
+	if (detectImagesPatched !== 1) throw new Error(`Expected 1 detect.images patch, got ${detectImagesPatched}.`);
+	for (const propId of Object.keys(NOTE_PROP_SPECS)) {
+		if (propsPatched.get(propId) !== 1) {
+			throw new Error(`Expected 1 patch for note property "${propId}", got ${propsPatched.get(propId) || 0}.`);
+		}
+	}
+	for (const key of CFG_PATCH_KEYS) {
+		if (cfgPatched.get(key) !== 1) {
+			throw new Error(`Expected 1 config patch marker for "${key}", got ${cfgPatched.get(key) || 0}.`);
+		}
+	}
+
+	workflow.WFWorkflowActions = actions.filter((_, idx) => !removeIndices.has(idx));
+
+	for (const act of workflow.WFWorkflowActions) {
+		if (
+			act.WFWorkflowActionIdentifier === 'is.workflow.actions.image.convert' &&
+			act.WFWorkflowActionParameters?.WFImageFormat === 'JPEG'
+		) {
+			delete act.WFWorkflowActionParameters.WFImageFormat;
+		}
+	}
+
+	const rawMinVer = localInputs.minClientVersion;
+	const parsedMinVer = rawMinVer ? Number.parseInt(String(rawMinVer), 10) : 2025;
+	const minVer = Number.isFinite(parsedMinVer) && parsedMinVer > 0 ? parsedMinVer : 2025;
+	workflow.WFWorkflowMinimumClientVersion = minVer;
+	workflow.WFWorkflowMinimumClientVersionString = String(minVer);
+
+	validateActions(workflow.WFWorkflowActions);
+
+	return {
+		injectedCfgKeys,
+		hasSensitiveConfig: Boolean(mergedConfig?.token)
+	};
+}
+
+function main() {
+	if (!ALLOWED_SIGN_MODES.has(signMode)) {
+		throw new Error(`Invalid MEMOIRE_SIGN_MODE "${signMode}". Allowed: people-who-know-me, anyone.`);
+	}
+	if (signMode === 'anyone' && !skipLocalConfig) {
+		throw new Error(
+			'Refusing to sign with MEMOIRE_SIGN_MODE=anyone unless MEMOIRE_SKIP_LOCAL_CONFIG=1 is set.'
+		);
+	}
+
+	fs.mkdirSync(distDir, { recursive: true, mode: 0o700 });
+	fs.chmodSync(distDir, 0o700);
+
+	const noteProcessorSrc = fs.readFileSync(path.join(jsDir, 'note-processor.js'), 'utf8');
+	const snapshotPlannerSrc = fs.readFileSync(path.join(jsDir, 'snapshot-planner.js'), 'utf8');
+	const cherriSrc = fs.readFileSync(cherriSrcPath, 'utf8');
+
+	if (!cherriSrc.includes('__NOTE_PROCESSOR_B64__') || !cherriSrc.includes('__SNAPSHOT_PLANNER_B64__')) {
+		throw new Error('Missing JS injection placeholders in shortcuts/memoire-sync.cherri.');
+	}
+
+	const noteProcessorB64 = Buffer.from(noteProcessorSrc, 'utf8').toString('base64');
+	const snapshotPlannerB64 = Buffer.from(snapshotPlannerSrc, 'utf8').toString('base64');
+	const generatedCherri = cherriSrc
+		.replaceAll('__NOTE_PROCESSOR_B64__', noteProcessorB64)
+		.replaceAll('__SNAPSHOT_PLANNER_B64__', snapshotPlannerB64);
+
+	const tmpDir = fs.mkdtempSync(path.join(distDir, 'build-tmp-'));
+	fs.chmodSync(tmpDir, 0o700);
+	try {
+		const tmpGeneratedCherri = path.join(tmpDir, 'memoire-sync.generated.cherri');
+		const tmpJsonPath = path.join(tmpDir, 'Memoire-Sync.unsigned.json');
+		const tmpUnsignedPath = path.join(tmpDir, 'Memoire-Sync.unsigned.shortcut');
+		const tmpSignedPath = path.join(tmpDir, 'Memoire-Sync.shortcut');
+
+		fs.writeFileSync(tmpGeneratedCherri, generatedCherri, { encoding: 'utf8', mode: 0o600 });
+
+		execFileSync(
+			cherriBin,
+			[tmpGeneratedCherri, '--skip-sign', '--comments', '--no-ansi'],
+			{ cwd: tmpDir, stdio: 'inherit' }
+		);
+
+		const emitted = fs.readdirSync(tmpDir).filter((name) => name.endsWith('.shortcut'));
+		if (emitted.length !== 1) {
+			throw new Error(`Expected 1 compiled .shortcut file in ${tmpDir}, found: ${emitted.join(', ')}`);
+		}
+		fs.renameSync(path.join(tmpDir, emitted[0]), tmpUnsignedPath);
+
+		execFileSync(plutilBin, ['-convert', 'json', '-o', tmpJsonPath, tmpUnsignedPath], {
+			stdio: 'inherit'
+		});
+
+		const workflow = JSON.parse(fs.readFileSync(tmpJsonPath, 'utf8'));
+		const localInputs = readLocalInputs();
+		const { config: mergedConfig, envKeys } = skipLocalConfig
+			? { config: {}, envKeys: [] }
+			: mergeEnvConfig({
+					...localInputs.config,
+					root_folder: localInputs.config.root_folder || DEFAULT_LOCAL_ROOT_FOLDER
+				});
+		if (signMode === 'anyone' && Object.keys(mergedConfig).length > 0) {
+			throw new Error('Refusing to sign with MEMOIRE_SIGN_MODE=anyone when configuration values are present.');
+		}
+
+		const patchInfo = patchWorkflow(workflow, localInputs, mergedConfig);
+		if (skipLocalConfig && patchInfo.injectedCfgKeys.length > 0) {
+			throw new Error(
+				'Blank template build invariant failed: config keys were injected while MEMOIRE_SKIP_LOCAL_CONFIG=1.'
+			);
+		}
+
+		fs.chmodSync(tmpJsonPath, 0o600);
+		fs.writeFileSync(tmpJsonPath, JSON.stringify(workflow, null, 2), { encoding: 'utf8', mode: 0o600 });
+		execFileSync(plutilBin, ['-convert', 'binary1', '-o', tmpUnsignedPath, tmpJsonPath], {
+			stdio: 'inherit'
+		});
+		fs.chmodSync(tmpUnsignedPath, 0o600);
+
+		execFileSync(plutilBin, ['-lint', tmpUnsignedPath], { stdio: 'inherit' });
+		execFileSync(
+			shortcutsBin,
+			['sign', '--mode', signMode, '--input', tmpUnsignedPath, '--output', tmpSignedPath],
+			{ stdio: 'inherit' }
+		);
+		fs.chmodSync(tmpSignedPath, 0o600);
+
+		const header = fs.readFileSync(tmpSignedPath).subarray(0, 4).toString('ascii');
+		if (header !== 'AEA1') {
+			throw new Error(`Signed shortcut header mismatch: expected AEA1, got ${JSON.stringify(header)}`);
+		}
+
+		fs.renameSync(tmpSignedPath, signedShortcutPath);
+		fs.chmodSync(signedShortcutPath, 0o600);
+
+		if (patchInfo.injectedCfgKeys.length > 0) {
+			fs.rmSync(unsignedShortcutPath, { force: true });
+			fs.rmSync(generatedCherriPath, { force: true });
+		} else {
+			fs.copyFileSync(tmpGeneratedCherri, generatedCherriPath);
+			fs.chmodSync(generatedCherriPath, 0o600);
+			fs.renameSync(tmpUnsignedPath, unsignedShortcutPath);
+			fs.chmodSync(unsignedShortcutPath, 0o600);
+		}
+
+		const bindingSummary = 'single all-notes filter (no folder UUID binding)';
+		const srcLabel = localInputs.configSource ? `source=${localInputs.configSource}` : 'source=none';
+		const envLabel = envKeys.length > 0 ? `, envOverrides=${envKeys.join(',')}` : '';
+		const configSummary =
+			patchInfo.injectedCfgKeys.length > 0
+				? `config injected (${patchInfo.injectedCfgKeys.join(', ')}; ${srcLabel}${envLabel})`
+				: 'no local config injected (placeholders retained)';
+		console.log(
+			`Built ${path.relative(process.cwd(), signedShortcutPath)} (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, signMode=${signMode}, ${configSummary}, ${bindingSummary}, header=${header}).`
+		);
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+}
+
+main();

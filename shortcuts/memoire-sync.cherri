@@ -1,0 +1,653 @@
+#define name Memoire-Sync
+#define color darkblue
+#define glyph syncArrows
+
+#include 'actions/documents'
+#include 'actions/text'
+#include 'actions/web'
+#include 'actions/crypto'
+#include 'actions/images'
+#include 'actions/calendar'
+#include 'actions/math'
+
+comment('Memoire-Sync Setup
+
+1. Configuration (standalone iOS/macOS Apple Notes sync):
+   - Fill github_token (Fine-grained PAT with Contents: Read and write) and github_owner.
+   - github_repo defaults to "memoire", github_branch to "main", and root_folder to "Memoire" (rename root_folder anytime without rebuilding).
+   - Blank template builds (MEMOIRE_SKIP_LOCAL_CONFIG=1) leave github_token and github_owner empty.
+
+2. Folder & section allowlist:
+   - Single filterNotes scan using the unique index note under root_folder (menu | url | type allowlist).
+   - Zero folder UUID bindings; folders outside the allowlist are discarded on-device and never uploaded.
+   - Notes and folders prefixed with _ are skipped as drafts.
+
+3. Media & attachments:
+   - Static images are resized <= 1920px, converted to JPEG (0.85, EXIF stripped), and hashed with MD5.
+   - GIFs are preserved as-is; non-image attachments are capped at 15 MB (15728640 bytes).
+
+4. Silent mode:
+   - notify_on_noop defaults to false (no notification when already up to date); set true to notify on no-op runs.')
+
+comment('MOIRE_PATCH_CFG:token')
+@github_token = ""
+comment('MOIRE_PATCH_CFG:owner')
+@github_owner = ""
+comment('MOIRE_PATCH_CFG:repo')
+@github_repo = "memoire"
+comment('MOIRE_PATCH_CFG:branch')
+@github_branch = "main"
+comment('MOIRE_PATCH_CFG:proxy')
+@api_proxy = "https://api.github.com"
+comment('MOIRE_PATCH_CFG:bot_name')
+@bot_name = "github-actions[bot]"
+comment('MOIRE_PATCH_CFG:bot_email')
+@bot_email = "41898282+github-actions[bot]@users.noreply.github.com"
+comment('MOIRE_PATCH_CFG:root_folder')
+@root_folder = "Memoire"
+@notify_on_noop = false
+
+@dq = '"'
+@lb = '{'
+@rb = '}'
+
+@token = trimWhitespace(@github_token)
+@owner = trimWhitespace(@github_owner)
+@repo = trimWhitespace(@github_repo)
+@branch = trimWhitespace(@github_branch)
+@apiProxyTrim = trimWhitespace(@api_proxy)
+@apiProxyClean = replaceText('/+$', "", @apiProxyTrim, false, true)
+@botName = trimWhitespace(@bot_name)
+@botEmail = trimWhitespace(@bot_email)
+@rootFolder = trimWhitespace(@root_folder)
+
+@tokenLen = count(@token, "Characters")
+if @tokenLen == 0 {
+    alert("Missing configuration: set github_token at the top to your GitHub Personal Access Token.", "Memoire: Sync")
+    stop()
+}
+@ownerLen = count(@owner, "Characters")
+if @ownerLen == 0 {
+    alert("Missing configuration: set github_owner at the top to your GitHub username or organization.", "Memoire: Sync")
+    stop()
+}
+@repoLen = count(@repo, "Characters")
+if @repoLen == 0 {
+    alert("Missing configuration: set github_repo at the top to your repository name.", "Memoire: Sync")
+    stop()
+}
+@branchLen = count(@branch, "Characters")
+if @branchLen == 0 {
+    alert("Missing configuration: set github_branch at the top to your target branch name.", "Memoire: Sync")
+    stop()
+}
+@apiProxyLen = count(@apiProxyClean, "Characters")
+if @apiProxyLen == 0 {
+    alert("Missing configuration: set api_proxy at the top to your GitHub API URL (default https://api.github.com).", "Memoire: Sync")
+    stop()
+}
+@apiProxyValid = matchText('^https://[^/?#\s]+(?:/[^?#\s]*)?$', @apiProxyClean, false)
+if !@apiProxyValid {
+    alert("Invalid configuration: api_proxy must be an https:// URL without query parameters or fragments.", "Memoire: Sync")
+    stop()
+}
+@branchInvalid = matchText('(?:[?#\s]|\.\.)', @branch, false)
+if @branchInvalid {
+    alert("Invalid configuration: github_branch cannot contain ?, #, whitespace, or ..", "Memoire: Sync")
+    stop()
+}
+@botNameLen = count(@botName, "Characters")
+if @botNameLen == 0 {
+    alert("Missing configuration: set bot_name at the top to your commit author name.", "Memoire: Sync")
+    stop()
+}
+@botEmailLen = count(@botEmail, "Characters")
+if @botEmailLen == 0 {
+    alert("Missing configuration: set bot_email at the top to your commit author email.", "Memoire: Sync")
+    stop()
+}
+@rootFolderLen = count(@rootFolder, "Characters")
+if @rootFolderLen == 0 {
+    alert("Missing configuration: set root_folder at the top to your Notes root folder name.", "Memoire: Sync")
+    stop()
+}
+@rootFolderLower = lowercase(@rootFolder)
+
+@ownerEnc = urlEncode(@owner)
+@repoEnc = urlEncode(@repo)
+@repoApi = "{@apiProxyClean}/repos/{@ownerEnc}/{@repoEnc}"
+@tokenStripped = replaceText('^(?:bearer\s+)+', "", @token, false, true)
+@tokenBare = trimWhitespace(@tokenStripped)
+@tokenBareLen = count(@tokenBare, "Characters")
+if @tokenBareLen == 0 {
+    alert("Invalid configuration: github_token is empty after stripping the Bearer prefix.", "Memoire: Sync")
+    stop()
+}
+@auth = "Bearer {@tokenBare}"
+
+@refRaw = downloadURL("{@repoApi}/git/ref/heads/{@branch}", {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+})
+@refDict = getDictionary(@refRaw)
+@refObj = getDictionary(@refDict['object'])
+@headCommitSha = "{@refObj['sha']}"
+@headShaLen = count(@headCommitSha, "Characters")
+if @headShaLen == 0 {
+    @refErrMsg = "{@refDict['message']}"
+    @isNotFound = matchText('not found', @refErrMsg, false)
+    if @isNotFound {
+        alert("Cannot access repository {@owner}/{@repo} branch {@branch} (Not Found). Ensure your Fine-grained PAT has Contents: Read and write permission for this repository.", "Memoire: Sync")
+    } else {
+        alert("Failed to read branch HEAD ({@branch}): {@refErrMsg}", "Memoire: Sync")
+    }
+    stop()
+}
+
+@commitRaw = downloadURL("{@repoApi}/git/commits/{@headCommitSha}", {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+})
+@commitDict = getDictionary(@commitRaw)
+@commitTreeObj = getDictionary(@commitDict['tree'])
+@baseTreeSha = "{@commitTreeObj['sha']}"
+@baseTreeLen = count(@baseTreeSha, "Characters")
+if @baseTreeLen == 0 {
+    @commitErrMsg = "{@commitDict['message']}"
+    alert("Failed to read HEAD commit tree: {@commitErrMsg}", "Memoire: Sync")
+    stop()
+}
+
+@remoteTreeRaw = downloadURL("{@repoApi}/git/trees/{@baseTreeSha}?recursive=1", {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+})
+@remoteTreeText = "{@remoteTreeRaw}"
+@remoteTreeB64 = base64Encode(@remoteTreeText, "None")
+
+@idxPayload = "{@lb}{@dq}mode{@dq}:{@dq}index_tree{@dq},{@dq}remoteTreeB64{@dq}:{@dq}{@remoteTreeB64}{@dq}{@rb}"
+@idxPayloadB64 = base64Encode(@idxPayload, "None")
+@idxHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@idxPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__SNAPSHOT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
+@idxHtmlB64 = base64Encode(@idxHtml, "None")
+@idxUrl = url("data:text/html;base64,{@idxHtmlB64}")
+@idxPage = getWebpageContents(@idxUrl)
+@idxOutText = "{@idxPage}"
+@idxRes = getDictionary(@idxOutText)
+
+@idxOkStr = "{@idxRes['okFlag']}"
+if @idxOkStr != "1" {
+    @idxErr = "{@idxRes['error']}"
+    alert("Failed to parse remote Git tree: {@idxErr}", "Memoire: Sync")
+    stop()
+}
+
+@publicNotesSha = "{@idxRes['publicNotesSha']}"
+@noteRoutesSha = "{@idxRes['noteRoutesSha']}"
+@treeIndexB64 = "{@idxRes['treeIndexB64']}"
+
+@publicNotesRespB64 = ""
+@publicNotesShaLen = count(@publicNotesSha, "Characters")
+if @publicNotesShaLen > 0 {
+    @pnBlobRaw = downloadURL("{@repoApi}/git/blobs/{@publicNotesSha}", {
+        "Authorization": "{@auth}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+    })
+    @pnBlobText = "{@pnBlobRaw}"
+    @publicNotesRespB64 = base64Encode(@pnBlobText, "None")
+}
+
+@noteRoutesRespB64 = ""
+@noteRoutesShaLen = count(@noteRoutesSha, "Characters")
+if @noteRoutesShaLen > 0 {
+    @nrBlobRaw = downloadURL("{@repoApi}/git/blobs/{@noteRoutesSha}", {
+        "Authorization": "{@auth}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+    })
+    @nrBlobText = "{@nrBlobRaw}"
+    @noteRoutesRespB64 = base64Encode(@nrBlobText, "None")
+}
+
+comment('MOIRE_PATCH_ALL_FILTER_NOTES')
+@allNotesList = filterNotes("Creation Date", "Oldest First")
+@allNotesMetaLines = ""
+@rootIndexMatchCount = 0
+@rootIndexIdx = 0
+@rootIndexMetaLine = ""
+for note in @allNotesList {
+    @aIdx = RepeatIndex
+    comment('MOIRE_PATCH_NOTE_PROP:allTitle')
+    @aTitle = "{note}"
+    comment('MOIRE_PATCH_NOTE_PROP:allFolder')
+    @aFolder = "{note}"
+    comment('MOIRE_PATCH_NOTE_PROP:allCreationDate')
+    @aCreatedIso = formatDate(note, "ISO 8601")
+    comment('MOIRE_PATCH_NOTE_PROP:allModificationDate')
+    @aModifiedIso = formatDate(note, "ISO 8601")
+    comment('MOIRE_PATCH_NOTE_PROP:allPinned')
+    @aPinned = "{note}"
+    comment('MOIRE_PATCH_NOTE_PROP:allTags')
+    @aTags = "{note}"
+
+    @aTitleTrim = trimWhitespace(@aTitle)
+    @aFolderTrim = trimWhitespace(@aFolder)
+    @aTitleLower = lowercase(@aTitleTrim)
+    @aFolderLower = lowercase(@aFolderTrim)
+
+    @aNameB64 = base64Encode(@aTitleTrim, "None")
+    @aFolderB64 = base64Encode(@aFolderTrim, "None")
+    @aCreatedB64 = base64Encode(@aCreatedIso, "None")
+    @aModifiedB64 = base64Encode(@aModifiedIso, "None")
+    @aPinnedB64 = base64Encode(@aPinned, "None")
+    @aTagsB64 = base64Encode(@aTags, "None")
+    @metaLine = "{@aIdx}|{@aNameB64}|{@aFolderB64}|{@aCreatedB64}|{@aModifiedB64}|{@aPinnedB64}|{@aTagsB64}"
+    @allNotesMetaLines = "{@allNotesMetaLines}\n{@metaLine}"
+
+    if @aFolderLower == @rootFolderLower {
+        if @aTitleLower == "index" {
+            @rootIndexMatchCount = @rootIndexMatchCount + 1
+            @rootIndexIdx = @aIdx
+            @rootIndexMetaLine = @metaLine
+        }
+    }
+}
+
+if @rootIndexMatchCount != 1 {
+    alert("Root folder {@rootFolder} must contain exactly one index note (found {@rootIndexMatchCount}).", "Memoire: Sync")
+    stop()
+}
+
+@noteObj = getListItem(@allNotesList, @rootIndexIdx)
+comment('MOIRE_PATCH_MAKE_HTML:root')
+@rootIndexHtml = makeHTML(@noteObj, true)
+@rootIndexHtmlText = "{@rootIndexHtml}"
+@rootIndexHtmlB64 = base64Encode(@rootIndexHtmlText, "None")
+comment('MOIRE_PATCH_NOTE_PROP:rootMarkdownBody')
+@rootIndexNativeMd = "{@noteObj}"
+@rootIndexNativeMdB64 = base64Encode(@rootIndexNativeMd, "None")
+
+@rootFolderNameB64 = base64Encode(@rootFolder, "None")
+@rootIndexMetaB64 = base64Encode(@rootIndexMetaLine, "None")
+@allNotesMetaB64 = base64Encode(@allNotesMetaLines, "None")
+
+@planPayload = "{@lb}{@dq}mode{@dq}:{@dq}plan_sections{@dq},{@dq}rootFolderNameB64{@dq}:{@dq}{@rootFolderNameB64}{@dq},{@dq}rootIndexMetaB64{@dq}:{@dq}{@rootIndexMetaB64}{@dq},{@dq}rootIndexHtmlB64{@dq}:{@dq}{@rootIndexHtmlB64}{@dq},{@dq}allNotesMetaB64{@dq}:{@dq}{@allNotesMetaB64}{@dq},{@dq}treeIndexB64{@dq}:{@dq}{@treeIndexB64}{@dq},{@dq}publicNotesSha{@dq}:{@dq}{@publicNotesSha}{@dq},{@dq}noteRoutesSha{@dq}:{@dq}{@noteRoutesSha}{@dq},{@dq}publicNotesRespB64{@dq}:{@dq}{@publicNotesRespB64}{@dq},{@dq}noteRoutesRespB64{@dq}:{@dq}{@noteRoutesRespB64}{@dq}{@rb}"
+@planPayloadB64 = base64Encode(@planPayload, "None")
+@planHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@planPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__SNAPSHOT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
+@planHtmlB64 = base64Encode(@planHtml, "None")
+@planUrl = url("data:text/html;base64,{@planHtmlB64}")
+@planPage = getWebpageContents(@planUrl)
+@planOutText = "{@planPage}"
+@planRes = getDictionary(@planOutText)
+
+@planOkStr = "{@planRes['okFlag']}"
+if @planOkStr != "1" {
+    @planErr = "{@planRes['error']}"
+    alert("Failed to plan sync: {@planErr}", "Memoire: Sync")
+    stop()
+}
+
+@confirmDropStr = "{@planRes['confirmDropFlag']}"
+if @confirmDropStr == "1" {
+    @confirmDropMsg = "{@planRes['confirmDropMsg']}"
+    confirm("{@confirmDropMsg}", "Memoire: Sync")
+} else {
+    if @confirmDropStr != "0" {
+        alert("Invalid planner output: unexpected confirmDropFlag ({@confirmDropStr}). Aborted.", "Memoire: Sync")
+        stop()
+    }
+}
+
+@todoNotes = @planRes['todoNotes']
+@existingMedia = getDictionary(@planRes['existingMedia'])
+@stateB64 = "{@planRes['stateB64']}"
+
+@processedLines = ""
+@uploadedMediaLines = ""
+@sessionUploaded = {}
+
+for todo in @todoNotes {
+    @todoDict = getDictionary(todo)
+    @todoSource = "{@todoDict['source']}"
+    @todoIdxText = "{@todoDict['idx']}"
+    @todoIdx = number(@todoIdxText)
+    @slotKey = "{@todoDict['slotKey']}"
+    @todoNameB64 = "{@todoDict['nameB64']}"
+    @todoCreatedIso = "{@todoDict['createdIso']}"
+    @todoModifiedIso = "{@todoDict['modifiedIso']}"
+    @todoPinned = "{@todoDict['pinned']}"
+
+    @noteObj = getListItem(@allNotesList, @todoIdx)
+    if @todoSource == "root" {
+        @noteHtmlB64 = @rootIndexHtmlB64
+        @noteNativeMdB64 = @rootIndexNativeMdB64
+    } else {
+        if @todoSource != "all" {
+            alert("Invalid planner output: unknown note source ({@todoSource}, slot={@slotKey}). Aborted.", "Memoire: Sync")
+            stop()
+        }
+        comment('MOIRE_PATCH_MAKE_HTML:note')
+        @noteHtml = makeHTML(@noteObj, true)
+        @noteHtmlText = "{@noteHtml}"
+        @noteHtmlB64 = base64Encode(@noteHtmlText, "None")
+        comment('MOIRE_PATCH_NOTE_PROP:noteMarkdownBody')
+        @noteNativeMd = "{@noteObj}"
+        @noteNativeMdB64 = base64Encode(@noteNativeMd, "None")
+    }
+
+    @procPayload = "{@lb}{@dq}htmlB64{@dq}:{@dq}{@noteHtmlB64}{@dq},{@dq}nativeMdB64{@dq}:{@dq}{@noteNativeMdB64}{@dq},{@dq}nameB64{@dq}:{@dq}{@todoNameB64}{@dq}{@rb}"
+    @procPayloadB64 = base64Encode(@procPayload, "None")
+    @procHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@procPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__NOTE_PROCESSOR_B64__'),c=>c.charCodeAt(0))))</script>"
+    @procHtmlB64 = base64Encode(@procHtml, "None")
+    @procUrl = url("data:text/html;base64,{@procHtmlB64}")
+    @procPage = getWebpageContents(@procUrl)
+    @procOutText = "{@procPage}"
+    @procRes = getDictionary(@procOutText)
+
+    @procOkStr = "{@procRes['okFlag']}"
+    if @procOkStr != "1" {
+        @procErr = "{@procRes['error']}"
+        alert("Failed to convert note ({@slotKey}): {@procErr}", "Memoire: Sync")
+        stop()
+    }
+
+    @cleanHtmlB64 = "{@procRes['cleanHtmlB64']}"
+    @markdownB64 = "{@procRes['markdownB64']}"
+    @mdImgCountText = "{@procRes['imgCount']}"
+    @mdImgCount = number(@mdImgCountText)
+    @mdImgTokenRaw = "{@procRes['imgToken']}"
+    @mdImgToken = trimWhitespace(@mdImgTokenRaw)
+    @mdImgTokenLen = count(@mdImgToken, "Characters")
+    if @mdImgTokenLen == 0 {
+        @mdImgToken = "MOIRE_IMG"
+    }
+
+    @noteImgsCsv = ""
+    @noteAttLines = ""
+    @actualImgCount = 0
+
+    comment('MOIRE_PATCH_REPEAT_ATTACHMENTS')
+    for att in @noteObj {
+        @rawMd5 = hash(att, "MD5")
+        if @rawMd5 == "d41d8cd98f00b204e9800998ecf8427e" {
+            alert("Attachment data is empty ({@slotKey}). Open this note in Apple Notes to finish downloading from iCloud, then retry.", "Memoire: Sync")
+            stop()
+        }
+
+        @rawExt = getFileDetail(att, 'File Extension')
+        @extLower = lowercase("{@rawExt}")
+        @rawTitle = getFileDetail(att, 'Name')
+        @rawSizeObj = getFileDetail(att, 'File Size')
+        @szBytesText = fileSize("{@rawSizeObj}", 'Bytes')
+        @szBytes = number(@szBytesText)
+
+        @isImgExt = matchText('^(jpe?g|png|heic|heif|gif|webp|avif|tiff?|bmp)$', @extLower, false)
+        @isKnownFileExt = matchText('^(pdf|m4a|mp3|aac|wav|ogg|oga|mp4|m4v|mov|webm|zip|csv|txt|doc|docx|xls|xlsx|ppt|pptx|key|numbers|pages|bin|svg)$', @extLower, false)
+
+        @routeAs = "file"
+        @srcImg = att
+        @srcImgExt = @extLower
+        if @isImgExt {
+            @routeAs = "image"
+        } else {
+            if !@isKnownFileExt {
+                comment('MOIRE_PATCH_DETECT_IMAGES')
+                @attImages = getImages(att)
+                @attImgCount = count(@attImages, "Items")
+                if @attImgCount > 0 {
+                    @routeAs = "image"
+                    @srcImg = getListItem(@attImages, 1)
+                    @detectedExt = getImageDetail(@srcImg, 'File Extension')
+                    @srcImgExt = lowercase("{@detectedExt}")
+                }
+            }
+        }
+
+        if @routeAs == "image" {
+            @processedImg = @srcImg
+            @fileExt = "jpg"
+            if @srcImgExt == "gif" {
+                @fileExt = "gif"
+            } else {
+                @imgWText = getImageDetail(@srcImg, 'Width')
+                @imgHText = getImageDetail(@srcImg, 'Height')
+                @imgW = number(@imgWText)
+                @imgH = number(@imgHText)
+                @needsResize = "0"
+                if @imgW > 1920 {
+                    @needsResize = "1"
+                }
+                if @imgH > 1920 {
+                    @needsResize = "1"
+                }
+                @candidateImg = @srcImg
+                if @needsResize == "1" {
+                    @candidateImg = resizeImageByLongestEdge(@srcImg, "1920")
+                }
+                @processedImg = convertToJPEG(@candidateImg, 0.85, false)
+                @fileExt = "jpg"
+            }
+
+            @imgMd5 = hash(@processedImg, "MD5")
+            if @imgMd5 == "d41d8cd98f00b204e9800998ecf8427e" {
+                alert("Encoded image data is empty ({@slotKey}, source MD5={@rawMd5}). Upload aborted.", "Memoire: Sync")
+                stop()
+            }
+            @fileName = "{@imgMd5}.{@fileExt}"
+            @lookupKey = "img_{@imgMd5}_{@fileExt}"
+
+            @existingHit = getValue(@existingMedia, @lookupKey)
+            @existingHitStr = "{@existingHit}"
+            @sessionHit = getValue(@sessionUploaded, @lookupKey)
+            @sessionHitStr = "{@sessionHit}"
+
+            @needUpload = "1"
+            @existingLen = count(@existingHitStr, "Characters")
+            if @existingLen > 0 {
+                @needUpload = "0"
+            }
+            @sessionLen = count(@sessionHitStr, "Characters")
+            if @sessionLen > 0 {
+                @needUpload = "0"
+            }
+
+            if @needUpload == "1" {
+                @imgB64 = base64Encode(@processedImg, "None")
+                @blobJson = "{@lb}{@dq}content{@dq}:{@dq}{@imgB64}{@dq},{@dq}encoding{@dq}:{@dq}base64{@dq}{@rb}"
+                @blobFile = setName(@blobJson, "blob.json", true)
+                @blobResp = fileRequest("{@repoApi}/git/blobs", "POST", @blobFile, {
+                    "Authorization": "{@auth}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    "Content-Type": "application/json"
+                })
+                @blobRespDict = getDictionary(@blobResp)
+                @blobSha = "{@blobRespDict['sha']}"
+                @blobShaLen = count(@blobSha, "Characters")
+                if @blobShaLen == 0 {
+                    @blobErr = "{@blobRespDict['message']}"
+                    alert("Failed to upload image blob ({@fileName}): {@blobErr}", "Memoire: Sync")
+                    stop()
+                }
+                @sessionUploaded = setValue(@sessionUploaded, @lookupKey, @blobSha)
+                @uploadedMediaLines = "{@uploadedMediaLines}\nimg|{@fileName}|{@blobSha}"
+            }
+
+            @csvLen = count(@noteImgsCsv, "Characters")
+            if @csvLen > 0 {
+                @noteImgsCsv = "{@noteImgsCsv},{@fileName}"
+            } else {
+                @noteImgsCsv = "{@fileName}"
+            }
+            @actualImgCount = @actualImgCount + 1
+        } else {
+            if !@isKnownFileExt {
+                alert("Unsupported attachment format ({@rawTitle}, ext: .{@extLower}). Use an external link or a supported format.", "Memoire: Sync")
+                stop()
+            }
+            if @szBytes > 15728640 {
+                alert("Attachment exceeds the 15 MB limit ({@rawTitle}, {@szBytes} bytes). Use an external link instead.", "Memoire: Sync")
+                stop()
+            }
+            @normExt = replaceText('[^a-z0-9]', "", @extLower, false, true)
+            @attFileName = "{@rawMd5}.{@normExt}"
+            @attKey = "att_{@rawMd5}_{@normExt}"
+
+            @attExistHit = getValue(@existingMedia, @attKey)
+            @attExistStr = "{@attExistHit}"
+            @attSessHit = getValue(@sessionUploaded, @attKey)
+            @attSessStr = "{@attSessHit}"
+
+            @attNeedUpload = "1"
+            @attExistLen = count(@attExistStr, "Characters")
+            if @attExistLen > 0 {
+                @attNeedUpload = "0"
+            }
+            @attSessLen = count(@attSessStr, "Characters")
+            if @attSessLen > 0 {
+                @attNeedUpload = "0"
+            }
+
+            @attBlobSha = ""
+            if @attNeedUpload == "1" {
+                @attB64 = base64Encode(att, "None")
+                @attBlobJson = "{@lb}{@dq}content{@dq}:{@dq}{@attB64}{@dq},{@dq}encoding{@dq}:{@dq}base64{@dq}{@rb}"
+                @attBlobFile = setName(@attBlobJson, "att-blob.json", true)
+                @attBlobResp = fileRequest("{@repoApi}/git/blobs", "POST", @attBlobFile, {
+                    "Authorization": "{@auth}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    "Content-Type": "application/json"
+                })
+                @attBlobDict = getDictionary(@attBlobResp)
+                @attSha = "{@attBlobDict['sha']}"
+                @attShaLen = count(@attSha, "Characters")
+                if @attShaLen == 0 {
+                    @attBlobErr = "{@attBlobDict['message']}"
+                    alert("Failed to upload attachment blob ({@attFileName}): {@attBlobErr}", "Memoire: Sync")
+                    stop()
+                }
+                @attBlobSha = @attSha
+                @sessionUploaded = setValue(@sessionUploaded, @attKey, @attSha)
+                @uploadedMediaLines = "{@uploadedMediaLines}\natt|{@attFileName}|{@attSha}"
+            }
+
+            @rawTitleText = "{@rawTitle}"
+            @rawTitleB64 = base64Encode(@rawTitleText, "None")
+            @noteAttLines = "{@noteAttLines}\n{@attFileName}|{@rawTitleB64}|{@normExt}|{@szBytes}|{@attBlobSha}"
+        }
+    }
+
+    if @mdImgCount != @actualImgCount {
+        alert("Image count mismatch ({@slotKey}): body has {@mdImgCount} placeholder(s), attachments yielded {@actualImgCount}. Aborted to prevent misaligned images.", "Memoire: Sync")
+        stop()
+    }
+
+    @noteAttB64 = base64Encode(@noteAttLines, "None")
+    @processedLines = "{@processedLines}\n{@todoSource}|{@todoIdx}|{@slotKey}|{@todoNameB64}|{@todoCreatedIso}|{@todoModifiedIso}|{@todoPinned}|{@cleanHtmlB64}|{@markdownB64}|{@noteImgsCsv}|{@mdImgToken}|{@noteAttB64}"
+}
+
+@processedB64 = base64Encode(@processedLines, "None")
+@uploadedMediaB64 = base64Encode(@uploadedMediaLines, "None")
+@botNameB64 = base64Encode(@botName, "None")
+@botEmailB64 = base64Encode(@botEmail, "None")
+
+@buildPayload = "{@lb}{@dq}mode{@dq}:{@dq}build_commit{@dq},{@dq}baseTreeSha{@dq}:{@dq}{@baseTreeSha}{@dq},{@dq}headCommitSha{@dq}:{@dq}{@headCommitSha}{@dq},{@dq}botNameB64{@dq}:{@dq}{@botNameB64}{@dq},{@dq}botEmailB64{@dq}:{@dq}{@botEmailB64}{@dq},{@dq}stateB64{@dq}:{@dq}{@stateB64}{@dq},{@dq}publicNotesRespB64{@dq}:{@dq}{@publicNotesRespB64}{@dq},{@dq}processedB64{@dq}:{@dq}{@processedB64}{@dq},{@dq}uploadedMediaB64{@dq}:{@dq}{@uploadedMediaB64}{@dq}{@rb}"
+@buildPayloadB64 = base64Encode(@buildPayload, "None")
+@buildHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@buildPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__SNAPSHOT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
+@buildHtmlB64 = base64Encode(@buildHtml, "None")
+@buildUrl = url("data:text/html;base64,{@buildHtmlB64}")
+@buildPage = getWebpageContents(@buildUrl)
+@buildOutText = "{@buildPage}"
+@buildRes = getDictionary(@buildOutText)
+
+@buildOkStr = "{@buildRes['okFlag']}"
+if @buildOkStr != "1" {
+    @buildErr = "{@buildRes['error']}"
+    alert("Failed to build Git commit: {@buildErr}", "Memoire: Sync")
+    stop()
+}
+
+@noopStr = "{@buildRes['noopFlag']}"
+if @noopStr == "1" {
+    if @notify_on_noop == true {
+        showNotification("Already up to date", "Memoire: Sync", false)
+    }
+    stop()
+}
+if @noopStr != "0" {
+    alert("Invalid build output: unexpected noopFlag ({@noopStr}). Aborted.", "Memoire: Sync")
+    stop()
+}
+
+@treePayloadJson = "{@buildRes['treePayloadJson']}"
+@treeFile = setName(@treePayloadJson, "tree.json", true)
+@newTreeResp = fileRequest("{@repoApi}/git/trees", "POST", @treeFile, {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json"
+})
+@newTreeDict = getDictionary(@newTreeResp)
+@newTreeSha = "{@newTreeDict['sha']}"
+@newTreeLen = count(@newTreeSha, "Characters")
+if @newTreeLen == 0 {
+    @newTreeErr = "{@newTreeDict['message']}"
+    alert("Failed to create Git tree: {@newTreeErr}", "Memoire: Sync")
+    stop()
+}
+if @newTreeSha == @baseTreeSha {
+    if @notify_on_noop == true {
+        showNotification("Already up to date", "Memoire: Sync", false)
+    }
+    stop()
+}
+
+@commitTemplateJson = "{@buildRes['commitTemplateJson']}"
+@commitPayloadJson = replaceText("__MOIRE_NEW_TREE_SHA__", @newTreeSha, @commitTemplateJson, true, false)
+@commitFile = setName(@commitPayloadJson, "commit.json", true)
+@newCommitResp = fileRequest("{@repoApi}/git/commits", "POST", @commitFile, {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json"
+})
+@newCommitDict = getDictionary(@newCommitResp)
+@newCommitSha = "{@newCommitDict['sha']}"
+@newCommitLen = count(@newCommitSha, "Characters")
+if @newCommitLen == 0 {
+    @newCommitErr = "{@newCommitDict['message']}"
+    alert("Failed to create commit: {@newCommitErr}", "Memoire: Sync")
+    stop()
+}
+
+@refPatchJson = "{@lb}{@dq}sha{@dq}:{@dq}{@newCommitSha}{@dq}{@rb}"
+@refPatchFile = setName(@refPatchJson, "ref.json", true)
+@patchResp = fileRequest("{@repoApi}/git/refs/heads/{@branch}", "PATCH", @refPatchFile, {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json"
+})
+@patchDict = getDictionary(@patchResp)
+@patchObj = getDictionary(@patchDict['object'])
+@updatedSha = "{@patchObj['sha']}"
+@updatedRef = "{@patchDict['ref']}"
+@expectedRef = "refs/heads/{@branch}"
+@patchOk = "0"
+if @updatedSha == @newCommitSha {
+    if @updatedRef == @expectedRef {
+        @patchOk = "1"
+    }
+}
+if @patchOk != "1" {
+    @patchErr = "{@patchDict['message']}"
+    alert("Failed to update branch ref ({@branch}): response mismatch (ref={@updatedRef}, sha={@updatedSha}, msg={@patchErr}).", "Memoire: Sync")
+    stop()
+}
+
+@summary = "{@buildRes['summary']}"
+showNotification(@summary, "Memoire: Sync", true)
