@@ -3,8 +3,8 @@
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import type { PageData } from './$types';
-  import { formatDisplayDate } from '$lib/date.js';
-  import { buildSearchSnippet, filterSearchEntries } from '$lib/search.js';
+  import { formatDisplayDate } from '#lib/date.js';
+  import { buildSearchSnippet, filterSearchEntries } from '#lib/search.js';
   import { config } from '../../../moire.config';
 
   let { data }: { data: PageData } = $props();
@@ -41,7 +41,7 @@
     if (!mounted) return;
     const trimmed = query.trim();
     if (trimmed === lastRouteQuery) return;
-    const url = new URL(page.url);
+    const url = new URL(page.url.href);
     if (trimmed) url.searchParams.set('q', trimmed);
     else url.searchParams.delete('q');
     lastRouteQuery = trimmed;
@@ -91,7 +91,7 @@
   {#if hasQuery && results.length}
     <ol class="search-results">
       {#each results as entry}
-        {@const snippet = buildSearchSnippet(entry, query)}
+        {const snippet = $derived(buildSearchSnippet(entry, query))}
         <li>
           <div class="search-result-heading">
             <h2><a href={entry.href}>{entry.title}</a></h2>

@@ -1,7 +1,7 @@
-import { base } from '$app/paths';
+import { resolve } from '$app/paths';
 import type { LayoutServerLoad } from './$types';
-import { getFooterEntries, getRecord, getSectionEntries } from '$lib/server/content';
-import { mergeNavigation } from '$lib/server/navigation.js';
+import { getFooterEntries, getRecord, getSectionEntries } from '#lib/server/content.ts';
+import { mergeNavigation } from '#lib/server/navigation.js';
 import { config } from '../../moire.config';
 
 const UTILITY_ROUTES = new Set([
@@ -20,6 +20,8 @@ const isPublicLink = (item: { href: string; external?: boolean }): boolean => {
   const record = getRecord(item.href);
   return record !== null && !record.hidden;
 };
+
+const base = resolve('').slice(0, -1);
 
 export const load: LayoutServerLoad = ({ url }) => {
   const topLevelSections = getSectionEntries('/')

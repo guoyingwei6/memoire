@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { base } from '$app/paths';
+  import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { config } from '../../moire.config';
+
+  const base = resolve('').slice(0, -1);
 
   const heading = $derived(page.status === 404 ? 'Page not found' : 'Something went wrong');
   const description = $derived(

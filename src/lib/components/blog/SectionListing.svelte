@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { base } from '$app/paths';
-  import type { ContentLayout, ContentListingEntry } from '$lib/content';
-  import { formatDisplayDate } from '$lib/date.js';
+  import { resolve } from '$app/paths';
+  import type { ContentLayout, ContentListingEntry } from '#lib/content.ts';
+  import { formatDisplayDate } from '#lib/date.js';
 
   let {
     entries,
@@ -13,6 +13,7 @@
     previewProps?: string[];
   } = $props();
 
+  const base = resolve('').slice(0, -1);
   const href = (route: string) => `${base}${route}` || '/';
   const displayDate = (value: string) => formatDisplayDate(value);
   const propertyLabel = (value: string) => value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (letter) => letter.toUpperCase());
@@ -73,12 +74,10 @@
     </div>
   {:else}
     <div
-      class="section-list"
-      class:timeline={layout === 'timeline'}
-      class:grid={layout === 'grid'}
+      class={['section-list', { timeline: layout === 'timeline', grid: layout === 'grid' }]}
     >
       {#each entries as entry}
-        <a class="section-list-item" class:has-cover={layout === 'grid' && Boolean(entry.coverImage)} href={href(entry.route)}>
+        <a class={['section-list-item', { 'has-cover': layout === 'grid' && Boolean(entry.coverImage) }]} href={href(entry.route)}>
           {#if layout === 'grid' && entry.coverImage}
             <div class="section-grid-cover">
               <img

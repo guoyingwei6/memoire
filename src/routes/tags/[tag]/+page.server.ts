@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import type { EntryGenerator, PageServerLoad } from './$types';
-import { getTagEntries, getTagGroup } from '$lib/server/content';
+import { getTagEntries, getTagGroup } from '#lib/server/content.ts';
 
 export const entries: EntryGenerator = () => getTagEntries();
 

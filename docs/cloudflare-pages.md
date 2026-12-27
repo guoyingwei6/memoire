@@ -20,6 +20,7 @@ Use these settings for your Memoire site:
 - Build command: `pnpm verify`
 - Build output directory: `build`
 - Root directory: repository root
+- Node.js version: `22` (`.node-version` is set to `22` for automatic detection; `package.json` requires `engines.node` `^22.17.0 || >=24`)
 - `VITE_SITE_URL`: not required; site domain is controlled by `/settings/` and `site.config.json`
 - `BASE_PATH`: unset (for custom domains or root Pages sites)
 - `GITHUB_TOKEN`: fine-grained GitHub token with `Contents: Read and write`

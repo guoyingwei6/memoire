@@ -1,7 +1,7 @@
 import type { RequestHandler } from './$types';
 import { config } from '../../../moire.config';
-import { absoluteFeedUrl } from '$lib/feed-policy.js';
-import { getAllPublicRoutes } from '$lib/server/content';
+import { absoluteFeedUrl } from '#lib/feed-policy.js';
+import { getAllPublicRoutes } from '#lib/server/content.ts';
 
 export const prerender = true;
 

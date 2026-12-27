@@ -1,10 +1,10 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { base } from '$app/paths';
+  import { resolve } from '$app/paths';
   import { page } from '$app/state';
-  import favicon from '$lib/assets/favicon.svg';
-  import '$themes/global.css';
+  import favicon from '#lib/assets/favicon.svg';
+  import '#themes/global.css';
   import { config } from '../../moire.config';
 
   let { data, children } = $props();
@@ -24,11 +24,14 @@
       : [...data.navigation, { icon: '🔍', label: 'Search', href: '/search/', external: false }]
   );
 
+  const base = resolve('').slice(0, -1);
   const localHref = (href: string) => href.startsWith('/') ? `${base}${href}` || '/' : href;
 
   const isSelected = (href: string) => {
     if (!href.startsWith('/')) return false;
-    const pathname = page.url.pathname.replace(base, '') || '/';
+    const pathname = base && page.url.pathname.startsWith(base)
+      ? page.url.pathname.slice(base.length) || '/'
+      : page.url.pathname;
     if (href === '/') return pathname === '/';
     return pathname.startsWith(href);
   };
@@ -165,7 +168,7 @@
   style:--secondary={config.colors.secondary}
   style:--accent={config.colors.link}
 >
-  <aside class:menu-open={menuOpen} class="site-sidebar" aria-label="Site navigation">
+  <aside class={['site-sidebar', { 'menu-open': menuOpen }]} aria-label="Site navigation">
     <div class="site-sidebar-header">
       <a class="site-pin" href={localHref('/')} aria-label={`${config.title} home`}>{config.logoEmoji}</a>
       <button
@@ -188,7 +191,7 @@
               href={localHref(item.href)}
               target={item.external ? '_blank' : undefined}
               rel={item.external ? 'noreferrer' : undefined}
-              class:selected={isSelected(item.href)}
+              class={{ selected: isSelected(item.href) }}
               aria-current={isSelected(item.href) ? 'page' : undefined}
             >
               <span aria-hidden="true">{item.icon}</span><span>{item.label}</span>
@@ -207,7 +210,7 @@
             href={localHref(item.href)}
             target={item.external ? '_blank' : undefined}
             rel={item.external ? 'noreferrer' : undefined}
-            class:selected={isSelected(item.href)}
+            class={{ selected: isSelected(item.href) }}
             aria-current={isSelected(item.href) ? 'page' : undefined}
           >{item.label}</a>
         {/each}

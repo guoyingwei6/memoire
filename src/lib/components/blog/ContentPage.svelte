@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { base } from '$app/paths';
-  import type { ContentListingEntry, ContentRecord, ContentSummary } from '$lib/content';
-  import { formatDisplayDate } from '$lib/date.js';
-  import { absoluteFeedUrl, feedDiscovery } from '$lib/feed-policy.js';
-  import { LOCKED_SUMMARY, decryptNote } from '$lib/note-lock.js';
+  import { resolve } from '$app/paths';
+  import type { ContentListingEntry, ContentRecord, ContentSummary } from '#lib/content.ts';
+  import { formatDisplayDate } from '#lib/date.js';
+  import { absoluteFeedUrl, feedDiscovery } from '#lib/feed-policy.js';
+  import { LOCKED_SUMMARY, decryptNote } from '#lib/note-lock.js';
   import { config } from '../../../../moire.config';
   import SectionListing from './SectionListing.svelte';
 
@@ -21,6 +21,7 @@
     next?: ContentSummary | null;
   } = $props();
 
+  const base = resolve('').slice(0, -1);
   const href = (route: string) => `${base}${route}` || '/';
   const canonical = $derived(absoluteFeedUrl(config.url, record.route));
   const displayTitle = $derived(record.kind === 'home' ? config.title : record.title);
@@ -166,9 +167,10 @@
   </div>
 {:else if record.html || unlockedHtml}
   <article
-    class:home-article={record.kind === 'home'}
-    class:photo-article={record.kind === 'post' && (folder?.route === '/photo/' || folder?.options.layout === 'grid')}
-    class="markdown-content"
+    class={['markdown-content', {
+      'home-article': record.kind === 'home',
+      'photo-article': record.kind === 'post' && (folder?.route === '/photo/' || folder?.options.layout === 'grid')
+    }]}
   >
     {@html unlockedHtml ?? record.html}
   </article>

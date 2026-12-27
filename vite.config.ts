@@ -1,8 +1,11 @@
+import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import { parseIndexNoteConfiguration } from './src/lib/config/index-note.js';
+
+const base = (process.env.BASE_PATH || '').replace(/\/+$/, '');
 
 const rootIndexPath = fileURLToPath(new URL('./content/index.md', import.meta.url));
 const virtualRootConfig = 'virtual:moire-root-index';
@@ -31,7 +34,24 @@ function rootIndexConfigPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [rootIndexConfigPlugin(), sveltekit()],
+  plugins: [
+    rootIndexConfigPlugin(),
+    sveltekit({
+      adapter: adapter({ fallback: '404.html' }),
+      prerender: {
+        handleUnseenRoutes: ({ routes }) => {
+          const unexpected = routes.filter((route) => route !== '/tags/[tag]');
+          if (unexpected.length) {
+            throw new Error(`Unprerendered routes: ${unexpected.join(', ')}`);
+          }
+        }
+      },
+      paths: {
+        base: base as '' | `/${string}`,
+        relative: false
+      }
+    })
+  ],
   server: {
     fs: {
       allow: ['.']

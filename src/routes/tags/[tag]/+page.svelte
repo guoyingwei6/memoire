@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { PageData } from './$types';
-  import SectionListing from '$lib/components/blog/SectionListing.svelte';
+  import SectionListing from '#lib/components/blog/SectionListing.svelte';
   import { config } from '../../../../moire.config';
 
   let { data }: { data: PageData } = $props();

@@ -18,6 +18,7 @@ Memoire 站点使用以下设置：
 - Build command：`pnpm verify`
 - Build output directory：`build`
 - Root directory：仓库根目录
+- Node.js 版本：`22`（`.node-version` 已设为 `22` 供平台自动识别；`package.json` 要求 `engines.node` 为 `^22.17.0 || >=24`）
 - `VITE_SITE_URL`：不需要；站点域名由 `/settings/` 和 `site.config.json` 控制
 - `BASE_PATH`：不设置（用于自定义域名或根路径 Pages 站点）
 - `GITHUB_TOKEN`：具 `Contents: Read and write` 权限的 fine-grained GitHub token

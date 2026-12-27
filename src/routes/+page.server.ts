@@ -1,5 +1,5 @@
 import type { PageServerLoad } from './$types';
-import { getHome, getSectionEntries } from '$lib/server/content';
+import { getHome, getSectionEntries } from '#lib/server/content.ts';
 
 export const load: PageServerLoad = () => {
   const record = getHome();

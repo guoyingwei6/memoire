@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { base } from '$app/paths';
+  import { resolve } from '$app/paths';
   import type { PageData } from './$types';
   import { config } from '../../../moire.config';
 
   let { data }: { data: PageData } = $props();
+  const base = resolve('').slice(0, -1);
   const href = (route: string) => `${base}${route}` || '/';
   const canonical = `${config.url}/tags/`;
 </script>

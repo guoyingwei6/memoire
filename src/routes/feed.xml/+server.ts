@@ -1,7 +1,7 @@
 import type { RequestHandler } from './$types';
 import { config } from '../../../moire.config';
-import { getPosts } from '$lib/server/content';
-import { renderRssFeed, selectFeedPosts } from '$lib/server/rss-feed.js';
+import { getPosts } from '#lib/server/content.ts';
+import { renderRssFeed, selectFeedPosts } from '#lib/server/rss-feed.js';
 
 export const prerender = true;
 

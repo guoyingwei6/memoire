@@ -1,4 +1,4 @@
-import { base } from '$app/paths';
+import { resolve } from '$app/paths';
 import type {
   ArchiveGroup,
   ContentListingEntry,
@@ -10,15 +10,15 @@ import type {
   ContentSort,
   ContentSummary,
   TagGroup
-} from '$lib/content';
-import { archiveMonthKey, parseSiteDate } from '$lib/date.js';
+} from '#lib/content.ts';
+import { archiveMonthKey, parseSiteDate } from '#lib/date.js';
 import {
   normalizePropertyName,
   parseBooleanProperty,
   parseIndexNoteConfiguration,
   parseListProperty,
   parseNoteConfiguration
-} from '$lib/config/index-note.js';
+} from '#lib/config/index-note.js';
 import {
   isDiscoverable,
   isMenuVisible,
@@ -26,13 +26,13 @@ import {
   nearestExistingParentRoute,
   publicTitle,
   routeFromContentSource
-} from '$lib/server/content-policy.js';
-import { buildAliasEntries } from '$lib/server/aliases.js';
-import { toListingEntry, toSearchEntries } from '$lib/server/content-projection.js';
-import { renderMarkdownDocument } from '$lib/server/markdown.js';
-import { LOCK_PASSWORD_ENV, LOCKED_SUMMARY, encryptNoteHtml } from '$lib/note-lock.js';
-import type { LockedPayload } from '$lib/note-lock.js';
-import { env } from '$env/dynamic/private';
+} from '#lib/server/content-policy.js';
+import { buildAliasEntries } from '#lib/server/aliases.js';
+import { toListingEntry, toSearchEntries } from '#lib/server/content-projection.js';
+import { renderMarkdownDocument } from '#lib/server/markdown.js';
+import { MOIRE_NOTES_PASSWORD } from '$app/env/private';
+import { LOCK_PASSWORD_ENV, LOCKED_SUMMARY, encryptNoteHtml } from '#lib/note-lock.js';
+import type { LockedPayload } from '#lib/note-lock.js';
 import { config } from '../../../moire.config';
 
 const markdownModules = import.meta.glob('/content/**/*.md', {
@@ -249,6 +249,8 @@ function tagSlug(tag: string): string {
   return tag.normalize('NFC').trim().toLocaleLowerCase().replace(/\s+/g, '-');
 }
 
+const base = resolve('').slice(0, -1);
+
 function hrefWithBase(href: string): string {
   if (!href.startsWith('/')) return href;
   return `${base}${href}` || '/';
@@ -382,7 +384,7 @@ function noteLockState(
       throw new Error(`Invalid locked marker in ${sourcePath || 'note'}: ${value}`);
     }
     if (!enabled) return { locked: false, password: null };
-    const unified = env[LOCK_PASSWORD_ENV];
+    const unified = MOIRE_NOTES_PASSWORD;
     if (!unified) {
       throw new Error(
         `Note ${sourcePath || 'note'} is locked without a password: set ${LOCK_PASSWORD_ENV} at build time or add a password row.`

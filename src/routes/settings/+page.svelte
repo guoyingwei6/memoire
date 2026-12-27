@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { base } from '$app/paths';
+  import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
 
   type PaletteColors = {
@@ -114,6 +114,7 @@
   let { data } = $props();
 
   const settings = $derived(data.inspection.defaults);
+  const base = resolve('').slice(0, -1);
   const saveEndpoint = `${base}/api/settings`;
   const loginEndpoint = `${base}/api/settings/login`;
   const sessionEndpoint = `${base}/api/settings/session`;
@@ -376,9 +377,7 @@
   {:else}
     {#if message}
       <div
-        class:settings-toast={true}
-        class:success={status === 'success'}
-        class:error={status === 'error'}
+        class={['settings-toast', { success: status === 'success', error: status === 'error' }]}
         role={status === 'error' ? 'alert' : 'status'}
       >
         {message}
@@ -490,7 +489,7 @@
 
         <div class="palette-presets" role="radiogroup" aria-label="Color palette presets">
           {#each PALETTE_PRESETS as preset (preset.id)}
-            <label class="palette-option" class:selected={activePresetId === preset.id}>
+            <label class={['palette-option', { selected: activePresetId === preset.id }]}>
               <input
                 type="radio"
                 name="palettePreset"

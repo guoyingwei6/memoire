@@ -1,4 +1,4 @@
 import type { PageServerLoad } from './$types';
-import { getTagGroups } from '$lib/server/content';
+import { getTagGroups } from '#lib/server/content.ts';
 
 export const load: PageServerLoad = () => ({ groups: getTagGroups() });

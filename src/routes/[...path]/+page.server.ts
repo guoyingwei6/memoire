@@ -1,4 +1,4 @@
-import { base } from '$app/paths';
+import { resolve } from '$app/paths';
 import { error, redirect } from '@sveltejs/kit';
 import type { EntryGenerator, PageServerLoad } from './$types';
 import {
@@ -9,8 +9,8 @@ import {
   getRecord,
   getRecordSummary,
   getSectionEntries
-} from '$lib/server/content';
-import { encryptNoteHtml } from '$lib/note-lock.js';
+} from '#lib/server/content.ts';
+import { encryptNoteHtml } from '#lib/note-lock.js';
 
 export const entries: EntryGenerator = () => getCatchAllEntries();
 
@@ -19,6 +19,7 @@ export const load: PageServerLoad = async ({ params }) => {
   let record = getRecord(route);
   if (!record) {
     const aliasTarget = getAliasTarget(route);
+    const base = resolve('').slice(0, -1);
     if (aliasTarget) redirect(308, `${base}${aliasTarget}` || '/');
     error(404, 'Note or folder not found');
   }

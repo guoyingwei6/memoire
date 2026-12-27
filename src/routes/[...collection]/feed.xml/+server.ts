@@ -1,9 +1,9 @@
 import { error } from '@sveltejs/kit';
 import type { EntryGenerator, RequestHandler } from './$types';
 import { config } from '../../../../moire.config';
-import type { ContentRecord } from '$lib/content';
-import { getCatchAllEntries, getPosts, getRecord } from '$lib/server/content';
-import { isFeedCollection, renderRssFeed, selectFeedPosts } from '$lib/server/rss-feed.js';
+import type { ContentRecord } from '#lib/content.ts';
+import { getCatchAllEntries, getPosts, getRecord } from '#lib/server/content.ts';
+import { isFeedCollection, renderRssFeed, selectFeedPosts } from '#lib/server/rss-feed.js';
 
 export const prerender = true;
 
