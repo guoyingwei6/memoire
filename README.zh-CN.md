@@ -25,10 +25,10 @@
 ## 预览
 
 <p align="center">
-  <img src="./docs/images/homepage.jpg" alt="Memoire 首页" width="820">
+  <img src="./docs/images/notes-to-site.jpg" alt="从本地 Apple Notes 文件夹与原生 index 表格到 Memoire 静态网站首页" width="860">
 </p>
 <p align="center">
-  <img src="./docs/images/photo-section.jpg" alt="Memoire Photo 相册栏目" width="820">
+  <img src="./docs/images/photo-section.jpg" alt="Memoire Photo 相册栏目" width="860">
 </p>
 
 ## 核心特性

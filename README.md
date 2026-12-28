@@ -25,10 +25,10 @@ Write on iPhone or Mac and publish public Apple Notes straight to GitHub via the
 ## Preview
 
 <p align="center">
-  <img src="./docs/images/homepage.jpg" alt="Memoire home page" width="820">
+  <img src="./docs/images/notes-to-site.jpg" alt="From Apple Notes folder and native index tables to the rendered Memoire home page" width="860">
 </p>
 <p align="center">
-  <img src="./docs/images/photo-section.jpg" alt="Memoire Photo gallery section" width="820">
+  <img src="./docs/images/photo-section.jpg" alt="Memoire Photo gallery section" width="860">
 </p>
 
 ## Highlights

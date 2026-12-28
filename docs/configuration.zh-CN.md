@@ -12,6 +12,12 @@ Cloudflare 构建设置不会被当作配置数据库。Cloudflare 只负责解�
 
 ## 唯一的根 index
 
+<p align="center">
+  <img src="./images/apple-notes-index.jpg" alt="Apple Notes 文件夹结构与含原生 3 列菜单表和 2 列属性表的根 index 笔记" width="820">
+</p>
+
+左侧边栏展示了 `Memoire` 父文件夹及其公开子栏目文件夹（`Blog`、`Photo`、`Music`、`Video`、`About`）；`Memoire` 之外的其他 iCloud 文件夹不会同步。请点击工具栏的**表格**按钮插入原生 3 列 `menu | url | type` 菜单表和可选的 2 列 `name | value` 属性表（不要粘贴纯文本 `|` 竖线）——构建首页时，这两张配置表都会自动移除，仅保留下方的图片与正文。
+
 在根 `index` 笔记中加入下列表格（第二列表头支持 `url` 或 `link`）：
 
 ```markdown

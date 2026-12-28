@@ -23,6 +23,18 @@ by `Memoire-Sync` (default) or the optional macOS exporter.
 
 ## The one root index
 
+<p align="center">
+  <img src="./images/apple-notes-index.jpg" alt="Apple Notes folder tree and root index note with native 3-column menu table and 2-column metadata table" width="820">
+</p>
+
+The left sidebar holds the `Memoire` parent folder and its public section
+subfolders (`Blog`, `Photo`, `Music`, `Video`, `About`); unrelated iCloud
+folders outside `Memoire` stay local. Click the **Table** button in the toolbar
+to insert the native 3-column `menu | url | type` table and optional 2-column
+`name | value` metadata table (do not paste plain-text `|` pipes) — both
+configuration tables are stripped automatically before the Home page image and
+body text render.
+
 Add this table to the root `index` note (`url` or `link` is accepted as the
 second column header):
 
