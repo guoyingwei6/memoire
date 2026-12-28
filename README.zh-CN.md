@@ -105,7 +105,7 @@ Root directory: repository root
 ## 自定义与个性化
 
 - **改名、新增或删除栏目：** 直接修改 `Memoire` 下的子文件夹与根 `index` 原生 `menu | url | type` 表格。每条 `url` 的首段路径匹配规范化文件夹名（如 `| ✍️Essays | /essays | sidebar |` 对应文件夹 `Essays`），无需改代码或重建快捷指令。
-- **自定义相册栏目：** 在任意栏目文件夹内新增 `index` 笔记并使用原生 `name | value` 表格写入 `| layout | grid |`，即可启用网格列表与相册详情布局。
+- **相册与网格画廊：** 路径为 `/photo/` 的栏目默认自动启用双列卡片网格（自动提取首图作 `4:3` 封面，纯图片笔记显示 `N photos` 张数）；其他任意栏目只需在文件夹内新增 `index` 笔记并写入原生表格 `| layout | grid |` 即可开启（单篇笔记内同一段落连续放 2 张及以上图片也会自动并排成双列画廊）。详见 [栏目布局与网格画廊](./docs/configuration.zh-CN.md#栏目布局与网格画廊)。
 - **修改根文件夹名：** 在 Apple Notes 中重命名 `Memoire`，再更新 `Memoire-Sync` 顶部的 `root_folder`。
 - **站点信息与配色：** 点击页脚作者名进入 `/settings/`（或直接编辑 `site.config.json`）修改标题、作者、`site.domain`、`site.lang`、社交链接、功能开关与 5 套蒙田 / Memoire 配色预设并实时预览。
 

@@ -105,7 +105,7 @@ Run `Memoire-Sync` once. Review the confirmation preview (and drop-protection pr
 ## Personalize
 
 - **Rename, add, or remove sections:** update the subfolders under `Memoire` and the root `index` native `menu | url | type` table. Each `url`'s first path segment matches the normalized folder name (for example, `| ✍️Essays | /essays | sidebar |` matches folder `Essays`). Zero code edits or shortcut rebuilds.
-- **Custom photo galleries:** any section folder gets the grid layout and photo article view by adding a folder `index` note with a native `name | value` row: `| layout | grid |`.
+- **Photo & grid galleries:** a folder at `/photo/` uses the 2-column card grid automatically (first image as `4:3` cover, plus `N photos` count on image-only notes); any other section folder enables the same grid by adding a folder `index` note with `| layout | grid |`. Inside any note, placing 2+ photos in the same paragraph without text renders an inline 2-column photo grid. See [Grid gallery layout](./docs/configuration.md#collection-layouts-and-grid-gallery).
 - **Rename the root folder:** rename `Memoire` in Apple Notes and update `root_folder` at the top of `Memoire-Sync`.
 - **Site identity and theme:** click your author name in the footer to open `/settings/` (or edit `site.config.json` directly) to update title, author, `site.domain`, `site.lang`, social links, feature toggles, and 5 Montaigne/Memoire color presets with live preview.
 

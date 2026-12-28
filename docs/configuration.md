@@ -157,6 +157,57 @@ A folder `index` is optional. Without it, the folder still publishes and lists
 its notes using defaults. Creating a new ordinary note inside an already
 authorized folder requires no index edit and no exporter change.
 
+## Collection layouts and grid gallery
+
+Section pages support five `layout` modes: `list` (default for most sections),
+`grid`, `timeline`, `feed` and `table`.
+
+### When the 2-column grid gallery triggers
+
+1. **Automatic default on `/photo/`:** any section whose route resolves to
+   `/photo/` (for example, an Apple Notes folder named `Photo` mapped to
+   `/photo` or `/photo/` in the root `index` table) automatically uses
+   `layout: grid` with no folder `index` note required. To turn it off, add an
+   `index` note inside `Photo` with a native 2-column `name | value` table
+   setting `| layout | list |` (or `timeline`, `feed` or `table`).
+2. **Explicit `| layout | grid |` on any other folder:** custom section folders
+   (such as `Gallery`, `Albums` or `Travel`) default to `list`. Add an optional
+   `index` note inside that folder with a native `name | value` table containing
+   `| layout | grid |` (the value also inherits from the root `index` via
+   `ordinary note > folder index > root index > site.config.json defaults`):
+
+```markdown
+| name | value |
+| --- | --- |
+| layout | grid |
+```
+
+### How grid cards are rendered
+
+- **Responsive columns:** 2 columns on desktop and 1 column on viewports
+  `<= 640px`.
+- **Cover thumbnail (`4:3`):** the **first local image** outside code blocks
+  is cropped to a `4:3` cover thumbnail (`object-fit: cover`). Notes without
+  images render as text-only bordered cards.
+- **Photo count vs. text summary:** image-only notes (no body text summary)
+  display `1 photo` or `N photos` beside the date. If the note contains body
+  text, the card shows the text summary below the title and date instead of the
+  photo count.
+- **Locked notes:** build-time media extraction is skipped for `locked` notes,
+  so they omit both the cover thumbnail and photo count and display only the
+  `🔒` badge, title and lock notice.
+
+### Difference from in-note multi-photo galleries (`::moire-gallery`)
+
+Section-level `layout: grid` arranges **notes as cards** on a section index
+page. Inside **any individual note** (in `Photo`, `Blog` or any other
+section), placing **2 or more images consecutively in the same Apple Notes
+paragraph/line without non-whitespace text or paragraph breaks between them**
+automatically groups them into a `::moire-gallery` 2-column inline photo grid
+(collapsing to 1 column at `<= 640px`) with click-to-zoom Lightbox navigation.
+Pressing Return or putting text between images stacks each image vertically as
+a full-width block.
+
 ## Time zone and URL encoding
 
 - **Dates and archives (`Asia/Shanghai`)**: `src/lib/date.js` keeps date-only
