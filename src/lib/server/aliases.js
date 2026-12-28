@@ -1,12 +1,15 @@
 const RESERVED_PREFIXES = [
   '/404/',
   '/404.html/',
+  '/api/',
   '/archive/',
   '/feed.xml/',
   '/qr/',
   '/robots.txt/',
   '/rss.xml/',
   '/search/',
+  '/search.json/',
+  '/settings/',
   '/sitemap.xml/',
   '/tags/'
 ];
@@ -15,6 +18,7 @@ const RESERVED_BASENAMES = new Set([
   'feed.xml',
   'robots.txt',
   'rss.xml',
+  'search.json',
   'sitemap.xml'
 ]);
 

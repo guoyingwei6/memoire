@@ -83,32 +83,34 @@ Common properties include `layout`, `sortBy`, `pinned`, `slug`, `aliases`, `pass
 ### Images and Galleries
 
 - Static images (JPEG, PNG, HEIC, HEIF, WebP, AVIF, TIFF, BMP, etc.) are processed on-device: when width or height exceeds `1920px`, the longer edge is scaled proportionally to `1920px`, then converted to JPEG (quality `0.85`) with EXIF metadata stripped.
-- GIF images keep their original bytes and animation without transcoding to JPEG.
+- GIF images keep their original bytes and animation without transcoding to JPEG, and are capped at `15 MB` (`15728640` bytes); oversized GIFs abort the sync with a dialog recommending optimization or an external link.
 - Media files are named and deduplicated by their lowercase 32-character MD5 hash under `notes-export/media/<32-char-md5>.<ext>`.
 - All `<img>` tags in `body` HTML are rewritten to `moire-media://media/<32-char-md5>.<ext>`, eliminating embedded `data:image/` Base64 payloads.
 - Consecutive image-only blocks with no non-whitespace text render as `::moire-gallery` sections in the fused `markdown` field; single images render as `![](moire-media://media/<32-char-md5>.<ext>)`.
 
 ### Non-Image Attachments
 
-- Only non-image extensions matching `assetModules` in `src/lib/server/content.ts` are allowed: `pdf`, `m4a`, `mp3`, `aac`, `wav`, `ogg`, `oga`, `mp4`, `m4v`, `mov`, `webm`, `zip`, `csv`, `txt`, `doc`, `docx`, `xls`, `xlsx`, `ppt`, `pptx`, `key`, `numbers`, `pages`, `bin`, `svg`. Accepted files are uploaded to `notes-export/media/attachments/<32-char-md5>.<ext>`.
-- Non-image extensions outside that whitelist (such as `.md`, `.json`, `.rtf`) are rejected before upload and abort the sync with a dialog.
-- The per-file limit is `15 MB` (`15728640` bytes). When exceeded, the Shortcut displays a dialog recommending an external link and aborts the sync.
+- Only non-image extensions matching `assetModules` in `src/lib/server/content.ts` are allowed: `pdf`, `m4a`, `mp3`, `aac`, `wav`, `ogg`, `oga`, `mp4`, `m4v`, `mov`, `webm`, `zip`, `csv`, `txt`, `doc`, `docx`, `xls`, `xlsx`, `ppt`, `pptx`, `key`, `numbers`, `pages`, `bin` (`.svg` is excluded from allowed uploads). Accepted files are uploaded to `notes-export/media/attachments/<32-char-md5>.<ext>`.
+- Non-image extensions outside that whitelist (such as `.svg`, `.md`, `.json`, `.rtf`) are rejected before upload and abort the sync with a dialog.
+- The per-file limit is `15 MB` (`15728640` bytes), applying to both non-image attachments and GIFs. When exceeded, the Shortcut displays a dialog recommending an external link and aborts the sync.
 - If an attachment hashes to the empty-file MD5 (`d41d8cd98f00b204e9800998ecf8427e`), iCloud has not downloaded it locally yet; the Shortcut prompts you to open the note in the Notes app and retry.
 
 ### Incremental Reuse, Internal Links, and Rename Aliases
 
-- Each run fetches the full Git tree at `HEAD` (aborting if `truncated === true`) and indexes blob SHAs for `notes-export/media/**`, `public-notes.json`, and `note-routes.json`.
+- Each run first checks repository visibility via `GET /repos/{owner}/{repo}` (reading `private`) before fetching the branch ref or uploading media blobs, then fetches the full Git tree at `HEAD` (aborting if `truncated === true`) and indexes blob SHAs for `notes-export/media/**`, `public-notes.json`, and `note-routes.json`.
 - `notes-export/public-notes.json` and `notes-export/note-routes.json` are read via `GET /git/blobs/{sha}` to bypass the `1 MB` limit of GitHub's `/contents/` endpoint.
-- Snapshot matching first pairs notes by `(sectionKey, createdIso, name)`, then falls back to a unique `createdIso` to track renames or cross-section moves. If a locally matched note has an older modified timestamp than the remote record, the Shortcut aborts and asks you to wait for iCloud sync so newer remote content is never rolled back.
+- Snapshot matching first pairs notes by `(sectionKey, createdIso, name)`, then falls back to a unique `createdIso` to track renames or cross-section moves. If a locally matched note has an older modified timestamp than the remote record, the Shortcut aborts and asks you to wait for iCloud sync so newer remote content is not rolled back. For the root `index` note, this timestamp rollback check applies only when continuing the same `shortcuts-cherri` root note (matching normalized `root_folder` name and `createdIso`), so first-sync migration from the starter demo allows an older local `index` timestamp.
+- `snapshot-planner.js` checks reused notes during planning, and `note-processor.js` plus `Memoire-Sync` check each modified note before uploading *that note's* media or attachment blobs or creating any Git tree/commit: any table containing lock keys (`password`, `密码`, `locked`, `锁定`, `private`) without a valid `name | value` header row (or delimiter row / matching cell count for pipe tables) or with an empty password aborts sync. Password cells preserve special Markdown characters verbatim. If a note uses password/lock settings on a **Public** repository, sync aborts before uploading that note's body or media blobs and creates no Git commit (note that unreferenced blobs from earlier non-locked modified notes in the same run may already be uploaded before a later note aborts; see [Note password protection](./configuration.md#note-password-protection)).
 - When an unchanged note matches on `modified`, `name`, `pinned`, and `tags`, and all referenced media and attachments already exist in the remote Git tree, the prior record is reused without re-uploading.
 - When a note is renamed or moved, its existing `id` / `uuid` is preserved and the previous canonical path is appended to `aliases` in `notes-export/note-routes.json` to keep old URLs redirecting.
 - **Internal note link caveat**: The build script still resolves `[label](applenotes:note/...)` / `[label](x-coredata://...)` links on the `note.markdown` path, but only when the target note already carries a real UUID/PK (for example, legacy notes migrated from the Mac exporter). Notes created and synced solely via Apple Shortcuts do not expose Notes UUIDs and cannot serve as `applenotes:` internal link targets.
 
 ## Atomic Commits and Safeguards
 
-- **Single atomic commit**: Changes are written in one commit (`sync(notes): <summary>`) via the Git Data API (`POST /git/blobs` -> `POST /git/trees` -> `POST /git/commits` -> `PATCH /git/refs/heads/<branch>`), touching only `notes-export/**` (`public-notes.json`, `note-routes.json`, and new media/attachments). `site.config.json` and all other repository paths are never modified.
+- **Single atomic commit**: Changes are written in one commit (`sync(notes): <summary>`) via the Git Data API (`POST /git/blobs` -> `POST /git/trees` -> `POST /git/commits` -> `PATCH /git/refs/heads/<branch>`), touching only `notes-export/**` (`public-notes.json`, `note-routes.json`, and new media/attachments). `site.config.json` and all other repository paths are not modified.
+- **Upfront duplicate-URL check**: Before committing, `snapshot-planner.js` checks for duplicate normalized note URLs within the same section (for example, two notes resolving to `/blog/my-note/`) and aborts with an error asking you to rename one note or assign a custom `slug` in a `name | value` table.
 - **Orphan media cleanup**: Any `notes-export/media/**` file referenced by the previous snapshot but no longer referenced by any public note is deleted in the same Git tree commit using `sha: null` (manual files not listed in the previous snapshot are left untouched).
-- **Unexpected drop confirmation**: If the previous snapshot contained `>= 2` public notes and the current count drops below `50%` of the previous count (a drop of `> 50%`), or if any previously non-empty public section disappears entirely, the Shortcut pops up a confirmation dialog before committing. On your first sync over the starter demo, confirming this prompt replaces the demo notes and automatically prunes all 6 starter images in one commit.
+- **First-sync / new-section preview & drop confirmation**: On your first `shortcuts-cherri` sync and whenever a new section appears compared with the previous snapshot, `Memoire-Sync` shows a confirmation preview listing target repository visibility (`Private` or `Public`), sections, note counts, and up to 2 sample titles, reminding you to verify no identically named private folder matched. It combines with drop protection (if the previous snapshot had `>= 2` public notes and the current count drops by `> 50%`, or any previously non-empty section disappears), and explicitly notes that confirming updates only the remote GitHub snapshot and does not delete notes in Apple Notes. On your first sync over the starter demo, confirming replaces the demo notes and automatically prunes all 6 starter images in one commit.
 - **Silent no-op mode**: Top-level variable `notify_on_noop` defaults to `false`. When no changes are detected, the Shortcut exits silently without creating an empty commit or showing a prompt—ideal for iOS Personal Automations triggered "When Notes closes". Change it to `true` if you want a notification on every run.
 
 ## Snapshot Format and Backward Compatibility
@@ -145,7 +147,7 @@ If `GET /git/ref/heads/<branch>` returns `Not Found` when running the Shortcut, 
 
 ### Install from GitHub Releases (Recommended)
 
-Most users do not need Cherri installed locally. Download the blank, publicly signed Shortcut directly on iPhone or Mac from GitHub Releases:
+Most users do not need Cherri installed locally. Download the blank, publicly signed Shortcut (latest release, including `v0.1.1` hardening) directly on iPhone or Mac from GitHub Releases:
 
 - [`Memoire-Sync.shortcut`](https://github.com/guoyingwei6/memoire/releases/latest/download/Memoire-Sync.shortcut)
 
@@ -186,10 +188,10 @@ Never share a `.shortcut` file that contains a personal token or local configura
 | `root_folder` | Apple Notes public parent folder name (default `Memoire`, zero folder UUIDs bound). Local builds preserve any custom value from `Memoire-Sync` in `Shortcuts.sqlite` and honor `MEMOIRE_ROOT_FOLDER`; blank template mode (`MEMOIRE_SKIP_LOCAL_CONFIG=1`) keeps the `Memoire` default. Patched post-compile as literal `WFTextActionText`, so renaming the parent folder only requires editing this field without rebuilding |
 | `notify_on_noop` | Default `false` (exits silently when there are no changes) |
 
-### iPhone Automation Setup
+### iPhone Automation Setup (Optional)
 
 1. Import `Memoire-Sync.shortcut` into the Shortcuts app on iPhone and run it once manually to confirm permissions and the first commit.
-2. In **Automation**, create a personal automation with trigger **App -> Notes -> Is Closed**, set it to **Run Immediately**, and choose `Memoire-Sync` as the action.
+2. Optionally, in **Automation**, create a personal automation with trigger **App -> Notes -> Is Closed**, set it to **Run Immediately**, and choose `Memoire-Sync` as the action. It runs lightweight GitHub API checks when closing Notes and only commits when changes are detected (Cloudflare Pages Free includes 500 builds/month).
 3. Keep `notify_on_noop = false` so browsing Notes without making changes does not interrupt you with pop-ups.
 
 ## Optional Fallback: macOS LaunchAgent
@@ -251,6 +253,7 @@ cat logs/notes-publish-last.json
 The LaunchAgent fallback keeps the following safeguards:
 
 - **Branch and staging gates**: Requires the current branch to be `main`, refuses unrelated staged files before and after publishing, and stages only `notes-export/` (`public-notes.json`, `media/`, `note-routes.json`).
+- **Draft folder & `.svg` skipping**: `scripts/notes/export-macos-notes.mjs` skips `_`-prefixed child folders (in addition to `_`-prefixed note titles) unless drafts are explicitly included, and excludes `.svg` attachments from exported snapshots.
 - **Candidate staging, swap, and failure cleanup**: Exports first write to candidate files `logs/public-notes.candidate.json` and `logs/note-routes.candidate.json`. If export or health checks fail (`exportDiagnostics.status !== "ok"`, or note/tag/attachment/image counts drop past `MOIRE_NOTES_MAX_DROP_RATIO`, default `0.5`), newly written media and candidate files are cleaned up without modifying the existing snapshot. Once checks pass, `note-routes.json` and `public-notes.json` are swapped via two separate `renameSync` calls (there is no multi-file rollback if the second rename fails), followed by pruning unreferenced media.
 - **Pre-push `remote/main..HEAD` check and offline retry**: When pushing with remote sync enabled (the default), the script runs `git pull --rebase origin main` after committing (or before retrying unpushed commits), then verifies that every file touched by commits in `remote/main..HEAD` lies under `notes-export/`. If an earlier offline run left export-only commits unpushed, the next no-change run automatically rebases, re-checks, and pushes them.
 - **Dedicated diagnostic files**: `exportDiagnostics` is attached to the snapshot object (`notes-export/public-notes.json`), while full export run logs and runtime statistics are written to `logs/notes-export-last.json`. `logs/notes-publish-last.json` records the last changed publish result (health summary, pruned file count, commit hash, and push status); no-op runs exit without updating `logs/notes-publish-last.json`. If a run fails, `launchd` retries at the next interval.

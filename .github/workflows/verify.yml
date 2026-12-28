@@ -36,4 +36,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Verify
+        env:
+          MEMOIRE_REPO_PRIVATE: ${{ github.event.repository.private }}
+          MOIRE_NOTES_PASSWORD: ${{ secrets.MOIRE_NOTES_PASSWORD }}
         run: pnpm verify

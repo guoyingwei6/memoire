@@ -33,11 +33,17 @@
     width: min(100%, 20rem);
     height: auto;
     margin: 1rem 0;
-    background: white;
+    padding: 0.75rem;
+    border: 1px solid var(--divider);
+    border-radius: 0.375rem;
+    background: #ffffff;
   }
 
   a {
-    color: var(--accent);
+    color: var(--accent-ink);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.18em;
     overflow-wrap: anywhere;
   }
 </style>

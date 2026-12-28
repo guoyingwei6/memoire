@@ -97,18 +97,33 @@ assert.equal(
   'absolute URLs must retain and encode the GitHub Pages project base'
 );
 assert.equal(escapeXml(`A & B < C > D "E" 'F'`), 'A &amp; B &lt; C &gt; D &quot;E&quot; &apos;F&apos;');
+assert.equal(escapeXml('Bad\u0000\u0008\u000B\u000C\u001F\uFFFE\uFFFFOk'), 'BadOk', 'XML 1.0 illegal control characters must be stripped');
 
 const xml = renderRssFeed({
   siteUrl: 'https://example.com/moire',
   channelTitle: `Blog & <Notes> "Today" 'Now'`,
   channelRoute: '/blog/',
   description: 'Ideas & tests < safely >.',
-  posts: [post({
-    route: '/blog/permanent-note/',
-    title: `A & B < C > "D" 'E'`,
-    summary: 'Summary & <markup>.',
-    created: '2026-07-25T03:04:05.000Z'
-  })]
+  posts: [
+    post({
+      route: '/blog/permanent-note/',
+      title: `A & B < C > "D" 'E'`,
+      summary: 'Summary & <markup>.',
+      created: '2026-07-25T03:04:05.000Z'
+    }),
+    post({
+      route: '/photo/one/',
+      title: 'One Photo',
+      summary: '',
+      imageCount: 1
+    }),
+    post({
+      route: '/photo/three/',
+      title: 'Three Photos',
+      summary: '',
+      imageCount: 3
+    })
+  ]
 });
 
 assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8" \?>/);
@@ -119,6 +134,8 @@ assert.match(xml, /<title>A &amp; B &lt; C &gt; &quot;D&quot; &apos;E&apos;<\/ti
 assert.match(xml, /<guid>https:\/\/example\.com\/moire\/blog\/permanent-note\/<\/guid>/);
 assert.match(xml, /<pubDate>Sat, 25 Jul 2026 03:04:05 GMT<\/pubDate>/);
 assert.match(xml, /<description>Summary &amp; &lt;markup&gt;\.<\/description>/);
+assert.match(xml, /<description>1 photo<\/description>/);
+assert.match(xml, /<description>3 photos<\/description>/);
 assert.doesNotMatch(xml, /Private draft marker|Footer contact marker|Unlisted marker/);
 
 console.log('Root and per-Collection RSS feed tests passed.');

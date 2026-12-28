@@ -4,6 +4,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { dirname, relative, resolve, sep } from 'node:path';
 import { normalizeFolderKey } from '../../src/lib/sync/index-allowlist.js';
 import {
+  normalizePropertyName,
+  parseBooleanProperty,
+  parseIndexNoteConfiguration,
+  parseNoteConfiguration
+} from '../../src/lib/config/index-note.js';
+import {
   PUBLISH_MANIFEST_PATH,
   createPublishManifest,
   planPublishReconciliation
@@ -36,7 +42,11 @@ if (!existsSync(input)) {
 }
 const data = JSON.parse(readFileSync(input, 'utf8'));
 const siteConfig = JSON.parse(readFileSync(resolve('site.config.json'), 'utf8'));
+if (siteConfig?.site?.domain === 'https://example.com') {
+  console.warn('Warning: site.config.json site.domain is still https://example.com. Set your real HTTPS domain before publishing.');
+}
 const noteRoutesTable = existsSync(routesFile) ? safeReadJson(routesFile)?.notes ?? {} : {};
+const LOCK_KEYS = new Set(['password', '密码', 'locked', '锁定', 'private']);
 
 const RESERVED_SECTION_SLUGS = new Set([
   'archive',
@@ -45,6 +55,8 @@ const RESERVED_SECTION_SLUGS = new Set([
   'robots-txt',
   'rss-xml',
   'search',
+  'search-json',
+  'search.json',
   'settings',
   'sitemap-xml',
   'tags'
@@ -73,6 +85,10 @@ const activeSections = data.sections.filter((section) => {
   const sectionSlug = sectionSlugs.get(section.name);
   return Boolean(sectionSlug && publicSectionInfo.allowed.has(sectionSlug));
 });
+
+if (process.env.MEMOIRE_REPO_PRIVATE === 'false') {
+  assertNoLockedNotesOnPublicRepo(rootIndexNote, activeSections);
+}
 
 const publicRouteByUuid = new Map();
 const publicRouteByPk = new Map();
@@ -190,20 +206,41 @@ for (const section of data.sections) {
   }
   mkdirSync(resolve(contentDir, sectionSlug), { recursive: true });
   const visibleNotes = section.notes.filter((note) => !isDraft(note.name));
+  const sectionTargets = new Map();
+  const sectionRoutes = new Set();
   for (const note of section.notes) {
     if (isDraft(note.name)) {
       report.skippedDrafts.push({ section: section.name, title: note.name, id: note.id });
       continue;
     }
     const isIndex = normalizedTitle(note.name) === 'index';
-    const slug = isIndex ? 'index' : slugify(note.name);
+    const slug = isIndex ? 'index' : (noteSlugById.get(note.id) || slugify(note.name));
     const route = isIndex ? `/${sectionSlug}/` : `/${sectionSlug}/${slug}/`;
+    const routeKey = route.normalize('NFC').toLocaleLowerCase();
+    if (sectionRoutes.has(routeKey)) {
+      throw new Error(`Duplicate canonical route in section "${section.name}": ${route} (note "${note.name}")`);
+    }
+    sectionRoutes.add(routeKey);
+    let fileStem = slug;
+    if (!isIndex && (slug.toLowerCase() === 'index' || slug.startsWith('_'))) {
+      fileStem = `note-${createHash('md5').update(slug).digest('hex').slice(0, 12)}`;
+    }
+    let suffix = 1;
+    let candidateStem = fileStem;
+    while (sectionTargets.has(`${candidateStem}.md`.normalize('NFC').toLocaleLowerCase())) {
+      suffix += 1;
+      candidateStem = `${fileStem}-${suffix}`;
+    }
+    fileStem = candidateStem;
+    const targetKey = `${fileStem}.md`.normalize('NFC').toLocaleLowerCase();
+    sectionTargets.set(targetKey, note.name);
     writeNote({
       note,
       sectionSlug,
-      outputPath: resolve(contentDir, sectionSlug, `${slug}.md`),
+      outputPath: resolve(contentDir, sectionSlug, `${fileStem}.md`),
       isIndex,
-      route
+      route,
+      slug: !isIndex && fileStem !== slug ? slug : ''
     });
   }
   if (!visibleNotes.some((note) => normalizedTitle(note.name) === 'index')) {
@@ -246,7 +283,7 @@ report.reconciliation = {
 
 console.log(JSON.stringify(report, null, 2));
 
-function writeNote({ note, sectionSlug, outputPath, isIndex, route }) {
+function writeNote({ note, sectionSlug, outputPath, isIndex, route, slug = '' }) {
   if (!note) return;
   const context = {
     noteId: stableId(note),
@@ -269,7 +306,8 @@ function writeNote({ note, sectionSlug, outputPath, isIndex, route }) {
       updated: note.modified,
       tags: note.tags,
       aliases,
-      pinned: !isIndex && note.pinned === true
+      pinned: !isIndex && note.pinned === true,
+      slug
     }) + body,
     'markdown'
   );
@@ -281,12 +319,64 @@ function writeNote({ note, sectionSlug, outputPath, isIndex, route }) {
   });
 }
 
+function assertNoLockedNotesOnPublicRepo(rootNote, sections) {
+  const candidates = [
+    { note: rootNote, isRoot: true },
+    ...sections.flatMap((section) => (section.notes ?? [])
+      .filter((note) => !isDraft(note.name))
+      .map((note) => ({ note, isRoot: false })))
+  ];
+  for (const { note, isRoot } of candidates) {
+    for (const table of [...String(note.body || '').matchAll(/<table\b[\s\S]*?<\/table>/gi)].map((match) => match[0])) {
+      const rows = htmlTableRows(table, false);
+      if (!rows.length) continue;
+      const header = rows[0].map((cell) => normalizePropertyName(cell));
+      const nameIndex = header.indexOf('name');
+      const valueIndex = header.indexOf('value');
+      const isSettingsHeader = rows.length >= 2 && nameIndex !== -1 && valueIndex !== -1;
+      if (isSettingsHeader) {
+        for (const row of rows.slice(1)) {
+          const firstKey = normalizePropertyName(row[0] ?? '');
+          if (row.length !== header.length && LOCK_KEYS.has(firstKey)) {
+            throw new Error(`Refusing to publish locked note "${note.name}" (malformed "${firstKey}" row) on a Public repository.`);
+          }
+          const key = normalizePropertyName(row[nameIndex] ?? '');
+          if (!LOCK_KEYS.has(key)) continue;
+          const isPassword = key === 'password' || key === '密码';
+          if (isPassword || parseBooleanProperty(row[valueIndex] ?? '') !== false) {
+            throw new Error(`Refusing to publish locked note "${note.name}" (contains "${key}" row) on a Public repository.`);
+          }
+        }
+      } else {
+        for (const row of rows) {
+          const key = normalizePropertyName(row[0] ?? '');
+          if (LOCK_KEYS.has(key)) {
+            throw new Error(`Refusing to publish locked note "${note.name}" (contains "${key}" row) on a Public repository.`);
+          }
+        }
+      }
+    }
+    if (typeof note.markdown === 'string' && note.markdown.trim()) {
+      const parsed = isRoot
+        ? parseIndexNoteConfiguration(note.markdown)
+        : parseNoteConfiguration(note.markdown);
+      for (const [key, value] of Object.entries(parsed.properties)) {
+        if (!LOCK_KEYS.has(key)) continue;
+        const isPassword = key === 'password' || key === '密码';
+        if (isPassword || parseBooleanProperty(value) !== false) {
+          throw new Error(`Refusing to publish locked note "${note.name}" (contains "${key}" row) on a Public repository.`);
+        }
+      }
+    }
+  }
+}
+
 function isSafeSectionSlug(value) {
   return Boolean(value && value !== '.' && value !== '..' && !value.includes('/') && !value.includes('\\'));
 }
 
 function isSafeSlug(value) {
-  return Boolean(value && /^[\p{L}\p{N}._~-]+$/u.test(value) && value !== '.' && value !== '..');
+  return Boolean(value && /^[\p{L}\p{N}._~-]+$/u.test(value) && !value.startsWith('.'));
 }
 
 function splitPipeTableRow(line) {
@@ -698,6 +788,9 @@ function attachmentToMarkdown(attachment, context) {
   if (!buffer.length) return '';
   const kind = normalizeAttachmentKind(attachment.kind);
   const extension = normalizeAttachmentExtension(attachment.extension, attachment.mime, kind);
+  if (extension === 'svg') {
+    throw new Error(`SVG attachments are not permitted for security reasons: ${String(attachment.title || attachment.filename || 'attachment')}`);
+  }
   const hash = createHash('sha1').update(buffer).digest('hex').slice(0, 32);
   const filePath = resolve(contentDir, 'media', 'attachments', `${hash}.${extension}`);
   writeManagedFile(filePath, buffer, 'media');
@@ -962,9 +1055,10 @@ function decodeEntities(value) {
     .replace(/&#x([\da-f]+);/gi, (_, code) => String.fromCodePoint(Number.parseInt(code, 16)));
 }
 
-function frontmatter({ title, created, updated, tags = [], aliases = [], pinned = false }) {
+function frontmatter({ title, created, updated, tags = [], aliases = [], pinned = false, slug = '' }) {
   const lines = ['---'];
   if (title) lines.push(`title: ${yamlString(title)}`);
+  if (slug) lines.push(`slug: ${yamlString(slug)}`);
   if (created) lines.push(`created: ${isoTimestamp(created)}`);
   if (updated) lines.push(`updated: ${isoTimestamp(updated)}`);
   const normalizedTags = [...new Set((Array.isArray(tags) ? tags : [])

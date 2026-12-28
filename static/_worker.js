@@ -20,15 +20,25 @@ export default {
       return json({ error: 'Use POST to save settings.' }, 405);
     }
     const response = await env.ASSETS.fetch(request);
-    return withImmutableAssetCache(url.pathname, response);
+    return withResponseHeaders(url.pathname, response);
   }
 };
 
-function withImmutableAssetCache(pathname, response) {
-  if (!response.ok || !pathname.startsWith('/_app/immutable/')) return response;
+function applySecurityHeaders(headers) {
+  if (!headers.has('x-content-type-options')) {
+    headers.set('x-content-type-options', 'nosniff');
+  }
+  if (!headers.has('referrer-policy')) {
+    headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+  }
+}
 
+function withResponseHeaders(pathname, response) {
   const headers = new Headers(response.headers);
-  headers.set('cache-control', 'public, max-age=31536000, immutable');
+  applySecurityHeaders(headers);
+  if (response.ok && pathname.startsWith('/_app/immutable/')) {
+    headers.set('cache-control', 'public, max-age=31536000, immutable');
+  }
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -234,11 +244,16 @@ function updateConfig(config, form) {
   next.site.description = requiredText(form, 'site.description');
   next.site.domain = siteUrl(requiredText(form, 'site.domain'));
   next.site.logoEmoji = requiredText(form, 'site.logoEmoji');
+  if (form.has('site.lang')) {
+    const lang = optionalLang(form, 'site.lang');
+    if (lang) next.site.lang = lang;
+    else delete next.site.lang;
+  }
   next.site.rtl = checked(form, 'site.rtl');
 
-  next.social.twitter = optionalText(form, 'social.twitter');
-  next.social.instagram = optionalText(form, 'social.instagram');
-  next.social.github = optionalText(form, 'social.github');
+  next.social.twitter = optionalProfile(form, 'social.twitter', /^[A-Za-z\d_]{1,15}$/);
+  next.social.instagram = optionalProfile(form, 'social.instagram', /^[A-Za-z\d._]{1,30}$/);
+  next.social.github = optionalProfile(form, 'social.github', /^(?!-)[A-Za-z\d-]{1,39}(?<!-)$/);
   next.social.youtube = optionalUrl(form, 'social.youtube');
   next.social.mastodon = optionalUrl(form, 'social.mastodon');
   next.social.email = optionalEmail(form, 'social.email');
@@ -248,9 +263,15 @@ function updateConfig(config, form) {
   next.colors.secondary = color(requiredText(form, 'colors.secondary'), 'Secondary text color');
   next.colors.link = color(requiredText(form, 'colors.link'), 'Link color');
 
-  next.features.qrCode = !checked(form, 'features.hideQrCode');
-  next.features.tags = !checked(form, 'features.hideTags');
-  next.features.archive = !checked(form, 'features.hideArchive');
+  if (form.has('features.usePositiveToggles')) {
+    next.features.qrCode = checked(form, 'features.qrCode');
+    next.features.tags = checked(form, 'features.tags');
+    next.features.archive = checked(form, 'features.archive');
+  } else {
+    next.features.qrCode = !checked(form, 'features.hideQrCode');
+    next.features.tags = !checked(form, 'features.hideTags');
+    next.features.archive = !checked(form, 'features.hideArchive');
+  }
   next.features.folderName = checked(form, 'features.folderName');
   next.features.previousNext = checked(form, 'features.previousNext');
   next.features.footer = checked(form, 'features.footer');
@@ -296,8 +317,9 @@ async function github(url, { token, method = 'GET', body } = {}) {
     body
   });
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`GitHub API ${response.status}: ${text.slice(0, 300)}`);
+    throw new Error(
+      `GitHub API request failed (HTTP ${response.status}). Verify GITHUB_TOKEN permissions and repository settings.`
+    );
   }
   return response;
 }
@@ -316,7 +338,32 @@ function requiredText(form, name) {
 }
 
 function optionalText(form, name) {
-  return String(form.get(name) || '').trim();
+  const value = String(form.get(name) || '').trim();
+  if (value.length > 500) throw new Error(`${name} must be 500 characters or fewer.`);
+  return value;
+}
+
+function optionalLang(form, name) {
+  const value = optionalText(form, name);
+  if (!value) return '';
+  if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(value)) {
+    throw new Error(`${name} must be a valid BCP 47 language tag.`);
+  }
+  return value;
+}
+
+function optionalProfile(form, name, usernamePattern) {
+  const value = optionalText(form, name);
+  if (!value) return '';
+  if (/^https:\/\//i.test(value)) return optionalUrl(form, name);
+  if (/^[a-z][a-z\d+.-]*:/i.test(value) || value.includes('/')) {
+    throw new Error(`${name} must be a username or complete https URL.`);
+  }
+  const username = value.replace(/^@/, '');
+  if (!usernamePattern.test(username)) {
+    throw new Error(`${name} contains an invalid username.`);
+  }
+  return value;
 }
 
 function checked(form, name) {
@@ -372,13 +419,12 @@ function validateNavigation(navigation) {
 }
 
 function json(body, status = 200) {
-  return new Response(JSON.stringify(body, null, 2), {
-    status,
-    headers: {
-      'cache-control': 'no-store',
-      'content-type': 'application/json; charset=utf-8'
-    }
+  const headers = new Headers({
+    'cache-control': 'no-store',
+    'content-type': 'application/json; charset=utf-8'
   });
+  applySecurityHeaders(headers);
+  return new Response(JSON.stringify(body, null, 2), { status, headers });
 }
 
 function acceptsHtml(request) {
@@ -395,7 +441,12 @@ function settingsResponse(request, wantsHtml, body, status = 200) {
     url.searchParams.set('saved', '1');
     if (body.commit) url.searchParams.set('commit', String(body.commit));
   }
-  return Response.redirect(url.toString(), 303);
+  const headers = new Headers({
+    'cache-control': 'no-store',
+    location: url.toString()
+  });
+  applySecurityHeaders(headers);
+  return new Response(null, { status: 303, headers });
 }
 
 function loginResponse(request, wantsHtml, body, status = 200, cookie = '') {
@@ -411,6 +462,7 @@ function loginResponse(request, wantsHtml, body, status = 200, cookie = '') {
     'cache-control': 'no-store',
     location: url.toString()
   });
+  applySecurityHeaders(headers);
   if (cookie) headers.set('set-cookie', cookie);
   return new Response(null, { status: 303, headers });
 }

@@ -90,13 +90,6 @@
     }
   };
 
-  const onPasswordKeydown = (event: KeyboardEvent) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      void unlock(event);
-    }
-  };
-
   const feed = $derived(feedDiscovery(record, folder, config.title));
   const feedUrl = $derived(feed ? absoluteFeedUrl(config.url, feed.route) : '');
   const pageTitle = $derived(record.kind === 'home' ? config.title : `${record.title} | ${config.title}`);
@@ -140,10 +133,10 @@
 {#if record.locked && unlockedHtml === null}
   <div class="note-lock">
     <p class="note-lock-message">🔒 {LOCKED_SUMMARY}</p>
-    <div class="note-lock-form" role="group" aria-label="Unlock note">
+    <form class="note-lock-form" method="post" aria-label="Unlock note" onsubmit={unlock}>
+      <label class="sr-only" for="note-password">Password</label>
       <input
         id="note-password"
-        name="password"
         type="password"
         bind:this={passwordInput}
         bind:value={password}
@@ -152,17 +145,13 @@
         autocapitalize="off"
         autocorrect="off"
         spellcheck="false"
-        onkeydown={onPasswordKeydown}
       />
-      <button type="button" onclick={unlock} disabled={busy}>
+      <button type="submit" disabled={busy}>
         {busy ? 'Unlocking…' : 'Unlock'}
       </button>
-    </div>
+    </form>
     {#if unlockError}
       <p class="note-lock-error" role="alert">{unlockError}</p>
-    {/if}
-    {#if busy}
-      <p class="note-lock-hint">Decrypting…</p>
     {/if}
   </div>
 {:else if record.html || unlockedHtml}
@@ -182,7 +171,7 @@
   <SectionListing {entries} layout={record.options.layout} previewProps={record.options.previewProps} />
 {/if}
 
-{#if record.kind === 'post' && !record.locked}
+{#if record.kind === 'post' && (!record.locked || unlockedHtml !== null)}
   {#if record.options.showNoteMetadata}
     <dl class="post-metadata">
     {#if record.created}
@@ -217,13 +206,13 @@
     padding: 1.5rem;
     border: 1px solid var(--divider);
     border-radius: 0.25rem;
-    background: color-mix(in srgb, var(--text, #000) 2.5%, var(--page-bg, #fffef2));
+    background: var(--surface-elevated);
   }
 
   .note-lock-message {
     margin: 0 0 1rem;
     font-size: 1rem;
-    color: var(--text, #000);
+    color: var(--text);
     line-height: 1.6;
   }
 
@@ -238,31 +227,31 @@
     box-sizing: border-box;
     width: 100%;
     padding: 0.65rem 0.75rem;
-    border: 1px solid color-mix(in srgb, var(--text, #000) 28%, transparent);
+    border: 1px solid var(--border-strong);
     border-radius: 0.25rem;
-    background: var(--page-bg, #fffef2);
-    color: var(--text, #000);
+    background: var(--page-bg);
+    color: var(--text);
     font-size: 1rem;
     font-family: inherit;
-    transition: border-color 0.15s ease;
+    transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .note-lock-form input:focus {
-    outline: 2px solid var(--accent-ink, var(--accent, #DDA832));
+  .note-lock-form input:focus-visible {
+    outline: 2px solid var(--accent-ink);
     outline-offset: 2px;
-    border-color: var(--accent-ink, var(--accent, #DDA832));
+    border-color: var(--accent-ink);
   }
 
   .note-lock-form button {
     padding: 0.65rem 1.1rem;
-    border: 1px solid var(--text, #000);
+    border: 1px solid var(--text);
     border-radius: 0.25rem;
-    background: var(--text, #000);
-    color: var(--page-bg, #fffef2);
+    background: var(--text);
+    color: var(--page-bg);
     font-size: 1rem;
     font-weight: 500;
     cursor: pointer;
-    transition: opacity 0.15s ease;
+    transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .note-lock-form button:not(:disabled):hover {
@@ -271,18 +260,12 @@
 
   .note-lock-form button:disabled {
     opacity: 0.6;
-    cursor: not-allowed;
-  }
-
-  .note-lock-hint {
-    margin: 0.75rem 0 0;
-    color: var(--secondary, #555);
-    font-size: 0.875rem;
+    cursor: wait;
   }
 
   .note-lock-error {
     margin: 0.75rem 0 0;
-    color: var(--danger, #b42318);
+    color: var(--danger);
     font-size: 0.875rem;
   }
 </style>

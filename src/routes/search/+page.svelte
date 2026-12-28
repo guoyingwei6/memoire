@@ -1,24 +1,43 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { replaceState } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import { page } from '$app/state';
-  import type { PageData } from './$types';
+  import type { SearchEntry } from '#lib/content.ts';
   import { formatDisplayDate } from '#lib/date.js';
   import { buildSearchSnippet, filterSearchEntries } from '#lib/search.js';
   import { config } from '../../../moire.config';
 
-  let { data }: { data: PageData } = $props();
+  let entries = $state<SearchEntry[]>([]);
+  let loadingIndex = $state(true);
+  let loadError = $state('');
   let query = $state('');
   let mounted = $state(false);
   let lastRouteQuery = $state<string | null>(null);
   let searchInput: HTMLInputElement;
 
-  const results = $derived(filterSearchEntries(data.entries, query));
+  const base = resolve('').slice(0, -1);
+  const tagHref = (tag: string) =>
+    `${base}/tags/${encodeURIComponent(tag.normalize('NFC').trim().toLocaleLowerCase().replace(/\s+/g, '-'))}/`;
+  const results = $derived(filterSearchEntries(entries, query));
   const hasQuery = $derived(query.trim().length > 0);
   const resultCount = $derived(`${results.length} ${results.length === 1 ? 'result' : 'results'}`);
   const canonical = `${config.url.replace(/\/$/, '')}/search/`;
 
   const displayDate = (value: string) => formatDisplayDate(value);
+
+  const loadSearchIndex = async () => {
+    try {
+      const response = await fetch(`${base}/search.json`, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const payload = await response.json();
+      entries = Array.isArray(payload) ? payload : [];
+    } catch {
+      loadError = 'Unable to load the search index. Reload the page to try again.';
+    } finally {
+      loadingIndex = false;
+    }
+  };
 
   onMount(() => {
     const initial = page.url.searchParams.get('q') ?? '';
@@ -26,6 +45,7 @@
     if (initial) query = initial;
     mounted = true;
     searchInput?.focus();
+    void loadSearchIndex();
   });
 
   $effect(() => {
@@ -56,6 +76,7 @@
 
 <svelte:head>
   <title>{config.title} (search)</title>
+  <meta name="robots" content="noindex" />
   <meta name="description" content={`Search public notes on ${config.title}`} />
   <link rel="canonical" href={canonical} />
   <meta property="og:type" content="website" />
@@ -84,11 +105,11 @@
 </div>
 
 <p class="search-status" role="status" aria-live="polite" aria-atomic="true">
-  {#if hasQuery}{resultCount}{:else}Type a word or tag to search public notes.{/if}
+  {#if loadError}{loadError}{:else if !hasQuery}Type a word or tag to search public notes.{:else if loadingIndex}Loading search index…{:else}{resultCount}{/if}
 </p>
 
 <div id="search-results">
-  {#if hasQuery && results.length}
+  {#if hasQuery && !loadingIndex && !loadError && results.length}
     <ol class="search-results">
       {#each results as entry}
         {const snippet = $derived(buildSearchSnippet(entry, query))}
@@ -100,13 +121,13 @@
           {#if snippet}<p>{snippet}</p>{/if}
           {#if entry.tags.length}
             <ul aria-label={`Tags for ${entry.title}`}>
-              {#each entry.tags as tag}<li>#{tag}</li>{/each}
+              {#each entry.tags as tag}<li>{#if config.features.tags && entry.kind === 'post'}<a href={tagHref(tag)}>#{tag}</a>{:else}#{tag}{/if}</li>{/each}
             </ul>
           {/if}
         </li>
       {/each}
     </ol>
-  {:else if hasQuery}
+  {:else if hasQuery && !loadingIndex && !loadError}
     <p class="empty-state">No public notes match “{query.trim()}”.</p>
   {/if}
 </div>

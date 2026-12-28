@@ -21,8 +21,8 @@ export function publicRouteSegment(segment, sourcePath) {
 export function customSlugSegment(value, sourcePath) {
   const slug = value.normalize('NFC').trim();
   if (!slug) throw new Error(`Invalid slug in ${sourcePath}: the value must not be empty`);
-  if (slug === '.' || slug === '..' || !/^[\p{L}\p{N}._~-]+$/u.test(slug)) {
-    throw new Error(`Invalid slug in ${sourcePath}: use one URL segment made of letters, numbers, dots, underscores, tildes, or hyphens`);
+  if (slug === '.' || slug === '..' || slug.startsWith('.') || !/^[\p{L}\p{N}._~-]+$/u.test(slug)) {
+    throw new Error(`Invalid slug in ${sourcePath}: use one URL segment made of letters, numbers, dots, underscores, tildes, or hyphens (without a leading dot)`);
   }
   return slug;
 }

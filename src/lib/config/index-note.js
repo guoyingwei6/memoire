@@ -16,6 +16,9 @@
 const MENU_TYPES = new Set(['sidebar', 'header', 'footer']);
 const FILE_ENDPOINTS = new Set(['/feed.xml', '/robots.txt', '/rss.xml', '/sitemap.xml']);
 const EMOJI_PREFIX = /^((?:\p{Extended_Pictographic})(?:\uFE0F|\p{Emoji_Modifier}|\u200D\p{Extended_Pictographic}\uFE0F?)*)\s*(.*)$/u;
+const LOCK_KEYS = new Set(['password', '密码', 'locked', '锁定', 'private']);
+const PASSWORD_KEYS = new Set(['password', '密码']);
+const LOCKED_MARKER_KEYS = new Set(['locked', '锁定', 'private']);
 
 /** @param {string} value */
 function normalizeHeader(value) {
@@ -32,10 +35,38 @@ export function plainCell(value) {
   return value
     .replace(/<br\s*\/?>/gi, ' ')
     .replace(/<[^>]+>/g, '')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
     .replace(/^(?:\*\*|__|`)(.*)(?:\*\*|__|`)$/, '$1')
     .trim();
+}
+
+/** @param {string} value */
+function decodeBasicEntities(value) {
+  return value
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (match, code) => {
+      const point = Number(code);
+      return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+    })
+    .replace(/&#x([\da-f]+);/gi, (match, code) => {
+      const point = Number.parseInt(code, 16);
+      return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+    })
+    .replace(/&amp;/gi, '&');
+}
+
+/** @param {string} value */
+function rawPasswordCell(value) {
+  return decodeBasicEntities(
+    value
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/<[^>]+>/g, '')
+  ).trim();
 }
 
 /** @param {string} value */
@@ -91,6 +122,49 @@ function isDelimiterRow(cells) {
   return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.trim()));
 }
 
+/** @param {string} line */
+function isBareDelimiterLine(line) {
+  return /^\s*:?-{3,}:?\s*$/.test(line);
+}
+
+/**
+ * Reject lock/password rows appearing outside a valid "name | value" settings table.
+ *
+ * @param {string[]} lines
+ * @param {number} start
+ * @param {boolean} [checkAllCells]
+ * @param {boolean} [allowBareDelimiter]
+ * @returns {number}
+ */
+function assertNoLockRowsInPipeBlock(lines, start, checkAllCells = false, allowBareDelimiter = false) {
+  let end = start;
+  while (end < lines.length) {
+    const cells = splitTableRow(lines[end]);
+    if (!cells) {
+      if (allowBareDelimiter && end === start + 1 && isBareDelimiterLine(lines[end])) {
+        end += 1;
+        continue;
+      }
+      break;
+    }
+    if (cells.length >= 2) {
+      const matched = checkAllCells
+        ? cells.map((cell) => normalizePropertyName(plainCell(cell))).find((key) => LOCK_KEYS.has(key))
+        : (() => {
+            const key = normalizePropertyName(plainCell(cells[0]));
+            return LOCK_KEYS.has(key) ? key : undefined;
+          })();
+      if (matched) {
+        throw new Error(
+          `Invalid lock table on line ${end + 1}: "${matched}" rows require a valid "name | value" header and delimiter row.`
+        );
+      }
+    }
+    end += 1;
+  }
+  return end;
+}
+
 /**
  * @param {string} markdown
  * @param {boolean} includeMenu
@@ -120,12 +194,13 @@ function findConfigurationTables(markdown, includeMenu) {
       }
       continue;
     }
-    if (fence || index + 1 >= lines.length) continue;
+    if (fence) continue;
 
     const headerCells = splitTableRow(lines[index]);
-    const delimiterCells = splitTableRow(lines[index + 1]);
+    const delimiterCells = index + 1 < lines.length ? splitTableRow(lines[index + 1]) : null;
     const headerNames = headerCells?.map(normalizeHeader) ?? [];
-    const looksLikeMenu = includeMenu && headerNames.includes('menu');
+    const looksLikeSettings = headerNames.includes('name') && headerNames.includes('value');
+    const looksLikeMenu = index + 1 < lines.length && includeMenu && headerNames.includes('menu');
     if (
       looksLikeMenu
       && (!delimiterCells || headerNames.length !== delimiterCells.length || !isDelimiterRow(delimiterCells))
@@ -135,12 +210,14 @@ function findConfigurationTables(markdown, includeMenu) {
       );
     }
     if (!headerCells || !delimiterCells || headerCells.length !== delimiterCells.length || !isDelimiterRow(delimiterCells)) {
+      if (headerCells && (headerCells.length >= 2 || looksLikeSettings)) {
+        index = Math.max(index, assertNoLockRowsInPipeBlock(lines, index, looksLikeSettings, looksLikeSettings) - 1);
+      }
       continue;
     }
 
     const headers = headerNames;
     const menuIndex = headers.indexOf('menu');
-    const urlIndex = headers.findIndex((header) => header === 'url' || header === 'link');
     const nameIndex = headers.indexOf('name');
     const valueIndex = headers.indexOf('value');
     const kind = includeMenu && menuIndex !== -1
@@ -148,7 +225,10 @@ function findConfigurationTables(markdown, includeMenu) {
       : nameIndex !== -1 && valueIndex !== -1
         ? 'settings'
         : null;
-    if (!kind) continue;
+    if (!kind) {
+      index = Math.max(index, assertNoLockRowsInPipeBlock(lines, index) - 1);
+      continue;
+    }
 
     /** @type {{ cells: string[], line: number }[]} */
     const rows = [];
@@ -162,6 +242,15 @@ function findConfigurationTables(markdown, includeMenu) {
             `Invalid content/index.md menu: line ${end + 1} has ${cells.length} cells; expected ${headers.length}.`
           );
         }
+        const lockKey = cells
+          .map((cell) => normalizePropertyName(plainCell(cell)))
+          .find((key) => LOCK_KEYS.has(key));
+        if (lockKey) {
+          throw new Error(
+            `Invalid lock table on line ${end + 1}: "${lockKey}" row has ${cells.length} cells; expected ${headers.length} matching the "name | value" header.`
+          );
+        }
+        assertNoLockRowsInPipeBlock(lines, end + 1, true);
         break;
       }
       rows.push({ cells, line: end + 1 });
@@ -313,8 +402,16 @@ function parsePropertyTables(tables, issues) {
     for (const row of table.rows) {
       const name = normalizePropertyName(plainCell(row.cells[nameIndex]));
       if (!name) continue;
+      const isPassword = PASSWORD_KEYS.has(name);
+      const value = isPassword ? rawPasswordCell(row.cells[valueIndex]) : plainCell(row.cells[valueIndex]);
+      if (isPassword && !value) {
+        throw new Error(`Invalid note settings: empty ${name} value on line ${row.line}.`);
+      }
+      if (LOCKED_MARKER_KEYS.has(name) && parseBooleanProperty(value) === null) {
+        throw new Error(`Invalid lock table on line ${row.line}: "${name}" value must be yes/no or true/false.`);
+      }
       const entries = values.get(name) ?? [];
-      entries.push({ value: plainCell(row.cells[valueIndex]), line: row.line });
+      entries.push({ value, line: row.line });
       values.set(name, entries);
     }
   }

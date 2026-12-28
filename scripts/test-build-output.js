@@ -74,7 +74,7 @@ for (const file of allBuildFiles) {
 	);
 }
 
-for (const endpoint of ['feed.xml', 'rss.xml', 'sitemap.xml', 'robots.txt', '_routes.json', '_headers']) {
+for (const endpoint of ['feed.xml', 'rss.xml', 'sitemap.xml', 'robots.txt', 'search.json', '_routes.json', '_headers']) {
 	const endpointStat = await stat(path.join(buildDirectory, endpoint));
 	assert(endpointStat.isFile(), `${endpoint} must be emitted as a static file`);
 }
@@ -82,6 +82,7 @@ for (const endpoint of ['feed.xml', 'rss.xml', 'sitemap.xml', 'robots.txt', '_ro
 const routesConfig = JSON.parse(await readFile(path.join(buildDirectory, '_routes.json'), 'utf8'));
 assert(Array.isArray(routesConfig.include) && routesConfig.include.includes('/api/settings*'), '_routes.json must route /api/settings* through the Worker');
 const headersConfig = await readFile(path.join(buildDirectory, '_headers'), 'utf8');
+assert.match(headersConfig, /X-Content-Type-Options:\s*nosniff/i, '_headers must set X-Content-Type-Options: nosniff');
 assert.match(headersConfig, /\/_app\/immutable\/\*/, '_headers must match fingerprinted assets');
 assert.match(headersConfig, /public,\s*max-age=31536000,\s*immutable/, '_headers must cache immutable assets for one year');
 
@@ -132,15 +133,18 @@ for (const section of expectedFeedSections) {
 const rootFeedXml = await readFile(path.join(buildDirectory, 'feed.xml'), 'utf8');
 const rootRssXml = await readFile(path.join(buildDirectory, 'rss.xml'), 'utf8');
 const sitemapXml = await readFile(path.join(buildDirectory, 'sitemap.xml'), 'utf8');
-assert.doesNotMatch(sitemapXml, /\/settings\//, 'noindex Settings must not be listed in the sitemap');
+const exactLoc = (route) => `<loc>${escapeXml(absoluteFeedUrl(siteConfig.site.domain, route))}</loc>`;
+const tagsLocPrefix = `<loc>${escapeXml(absoluteFeedUrl(siteConfig.site.domain, '/tags/').replace(/\/$/, ''))}/`;
+assert(!sitemapXml.includes(exactLoc('/settings/')), 'noindex Settings must not be listed in the sitemap');
+assert(!sitemapXml.includes(exactLoc('/search/')), 'noindex Search must not be listed in the sitemap');
 if (!siteConfig.features.qrCode) {
-	assert.doesNotMatch(sitemapXml, /\/qr\//, 'disabled QR pages must not be listed in the sitemap');
+	assert(!sitemapXml.includes(exactLoc('/qr/')), 'disabled QR pages must not be listed in the sitemap');
 }
 if (!siteConfig.features.tags) {
-	assert.doesNotMatch(sitemapXml, /\/tags\//, 'disabled Tags pages must not be listed in the sitemap');
+	assert(!sitemapXml.includes(tagsLocPrefix), 'disabled Tags pages must not be listed in the sitemap');
 }
 if (!siteConfig.features.archive) {
-	assert.doesNotMatch(sitemapXml, /\/archive\//, 'disabled Archive pages must not be listed in the sitemap');
+	assert(!sitemapXml.includes(exactLoc('/archive/')), 'disabled Archive pages must not be listed in the sitemap');
 }
 assert.equal(rootRssXml, rootFeedXml, 'root feed.xml and rss.xml aliases must stay byte-identical');
 assert.match(
@@ -198,6 +202,8 @@ for (const item of indexConfig.menu ?? []) {
 	if (!item.href.startsWith('/') || item.href === '/') continue;
 	if (!siteConfig.features.tags && item.href === '/tags/') continue;
 	if (!siteConfig.features.archive && item.href === '/archive/') continue;
+	const firstSegment = item.href.split('/').filter(Boolean)[0];
+	if (!firstSegment || !expectedSections.includes(firstSegment)) continue;
 	const routeSuffix = item.href.replace(/^\/+/, '');
 	const hrefPrefix = `(?:\\./|${expectedBase ? `${escapeRegExp(expectedBase)}/` : '/'})`;
 	const hrefPattern = `${hrefPrefix}${escapeRegExp(routeSuffix)}`;
@@ -212,15 +218,16 @@ assert.match(indexHtml, /href="[^\"]*search\/"[^>]*>[\s\S]{0,120}?Search/i, 'Sea
 
 const searchPath = path.join(buildDirectory, 'search', 'index.html');
 const searchHtml = await readFile(searchPath, 'utf8');
+const searchJson = await readFile(path.join(buildDirectory, 'search.json'), 'utf8');
 assert.match(searchHtml, new RegExp(`<h1>${expectedSiteTitleHtml} \\(search\\)<\\/h1>`), 'expected a prerendered Search page');
 assert.match(searchHtml, /id="site-search"/, 'the Search page must contain its keyboard-accessible search input');
 assert.match(searchHtml, /Type a word or tag to search public notes\./, 'the Search page must prerender its empty-query state');
 const publicFeedItems = feedItems(rootFeedXml);
 if (publicFeedItems.length > 0) {
 	assert.match(
-		searchHtml,
+		searchJson,
 		new RegExp(escapeRegExp(clientRouteForGuid(publicFeedItems[0].guid))),
-		'prerendered Search data must contain a base-path-safe URL for a current public note'
+		'prerendered search.json must contain a base-path-safe URL for a current public note'
 	);
 }
 
@@ -229,8 +236,10 @@ const settingsHtml = await readFile(settingsPath, 'utf8');
 const workerPath = path.join(buildDirectory, '_worker.js');
 const workerJs = await readFile(workerPath, 'utf8');
 assert.match(settingsHtml, /<h1>Settings<\/h1>/, 'expected a prerendered Settings page');
-assert.match(settingsHtml, /class="settings-login"/, 'Settings page must initially expose only the admin sign-in view');
-assert.match(settingsHtml, /name="settingsPassword"/, 'Settings sign-in must require an admin password');
+assert.match(settingsHtml, /class="settings-(?:login|checking)"/, 'Settings page must initially expose only the sign-in or checking view');
+if (settingsHtml.includes('class="settings-login"')) {
+	assert.match(settingsHtml, /name="settingsPassword"/, 'Settings sign-in must require an admin password');
+}
 assert.doesNotMatch(settingsHtml, /<form class="settings-form"/, 'Settings form must stay hidden until the browser session is authenticated');
 assert.doesNotMatch(settingsHtml, /Effective site config/, 'Effective settings must stay hidden until authentication');
 assert.doesNotMatch(settingsHtml, /General Settings/, 'Editable settings must stay hidden until authentication');
@@ -256,6 +265,20 @@ assert.match(
 	/public, max-age=31536000, immutable/,
 	'fingerprinted SvelteKit assets must use a one-year immutable browser cache'
 );
+
+for (const file of htmlFiles) {
+	const html = await readFile(file, 'utf8');
+	for (const match of html.matchAll(/<meta\s+property=["']og:image["']\s+content=["']([^"']*)["']/gi)) {
+		const ogUrl = match[1];
+		assert.match(ogUrl, /^https:\/\/.+/, `${path.relative(buildDirectory, file)} has invalid og:image URL: ${ogUrl}`);
+		if (expectedBase) {
+			assert(
+				!ogUrl.includes(`${expectedBase}${expectedBase}/`),
+				`${path.relative(buildDirectory, file)} has duplicated BASE_PATH in og:image: ${ogUrl}`
+			);
+		}
+	}
+}
 
 if (expectedBase) {
 	for (const file of htmlFiles) {

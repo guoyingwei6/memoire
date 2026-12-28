@@ -60,6 +60,8 @@ jobs:
           EOF
 
       - name: Build and verify
+        env:
+          MEMOIRE_REPO_PRIVATE: ${{ github.event.repository.private }}
         run: pnpm verify
 
       - name: Configure Pages

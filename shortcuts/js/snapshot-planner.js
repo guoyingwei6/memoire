@@ -16,6 +16,8 @@
     archive: true,
     tags: true,
     search: true,
+    'search-json': true,
+    'search.json': true,
     qr: true,
     settings: true,
     'feed-xml': true,
@@ -355,6 +357,10 @@
     return { allowed: allowed, allowedList: allowedList };
   }
 
+  function isValidCustomSlug(val) {
+    return Boolean(val) && val.charAt(0) !== '.' && SAFE_SLUG_RE.test(val);
+  }
+
   function extractCustomSlugFromBody(html, markdown) {
     var tableMatches = String(html || '').match(/<table\b[\s\S]*?<\/table>/gi) || [];
     for (var t = 0; t < tableMatches.length; t += 1) {
@@ -366,19 +372,20 @@
         var cellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
         var cm;
         while ((cm = cellRe.exec(trm[1])) !== null) {
-          cells.push(inlineText(cm[1]));
+          cells.push(cm[1]);
         }
         if (cells.length) rows.push(cells);
       }
       if (rows.length < 2) continue;
-      var header = rows[0].map(normalizeHeaderKey);
+      var header = rows[0].map(function (c) { return normalizeHeaderKey(plainCell(c)); });
       var nameIndex = header.indexOf('name');
       var valueIndex = header.indexOf('value');
       if (nameIndex === -1 || valueIndex === -1) continue;
       for (var r = 1; r < rows.length; r += 1) {
-        if (normalizeHeaderKey(rows[r][nameIndex]) === 'slug') {
-          var val = String(rows[r][valueIndex] || '').trim();
-          if (val && SAFE_SLUG_RE.test(val) && val !== '.' && val !== '..') return val;
+        if (rows[r].length !== rows[0].length) break;
+        if (normalizeHeaderKey(plainCell(rows[r][nameIndex])) === 'slug') {
+          var val = inlineText(rows[r][valueIndex]);
+          if (isValidCustomSlug(val)) return val;
         }
       }
     }
@@ -403,22 +410,26 @@
           i += 1;
           continue;
         }
-        if (!inFence && line.trim().charAt(0) === '|' && i + 1 < lines.length && /^[ \t]*\|[\s:\-|]+\|[ \t]*$/.test(lines[i + 1])) {
-          var hdr = splitPipeRow(line).map(normalizeHeaderKey);
+        if (!inFence && line.indexOf('|') !== -1 && splitPipeRow(line).length >= 2) {
+          var hdrCells = splitPipeRow(line);
+          var hdr = hdrCells.map(function (c) { return normalizeHeaderKey(plainCell(c)); });
           var nIdx = hdr.indexOf('name');
           var vIdx = hdr.indexOf('value');
-          i += 2;
-          while (i < lines.length && lines[i].trim().charAt(0) === '|') {
-            if (nIdx !== -1 && vIdx !== -1) {
+          var nextLine = i + 1 < lines.length ? lines[i + 1] : '';
+          var delimCells = nextLine.indexOf('|') !== -1 ? splitPipeRow(nextLine) : [];
+          if (nIdx !== -1 && vIdx !== -1 && delimCells.length === hdrCells.length && isPipeDelimiterCells(delimCells)) {
+            i += 2;
+            while (i < lines.length && lines[i].indexOf('|') !== -1) {
               var rowCells = splitPipeRow(lines[i]);
-              if (normalizeHeaderKey(rowCells[nIdx]) === 'slug') {
+              if (rowCells.length !== hdrCells.length) break;
+              if (normalizeHeaderKey(plainCell(rowCells[nIdx])) === 'slug') {
                 var mdVal = String(rowCells[vIdx] || '').trim();
-                if (mdVal && SAFE_SLUG_RE.test(mdVal) && mdVal !== '.' && mdVal !== '..') return mdVal;
+                if (isValidCustomSlug(mdVal)) return mdVal;
               }
+              i += 1;
             }
-            i += 1;
+            continue;
           }
-          continue;
         }
         i += 1;
       }
@@ -444,6 +455,213 @@
     }
     out.push(cur.trim());
     return out;
+  }
+
+  var LOCK_KEYS = {
+    password: true,
+    '密码': true,
+    locked: true,
+    '锁定': true,
+    private: true
+  };
+  var TRUTHY_LOCK_RE = /^(yes|true|1|on)$/i;
+  var FALSY_LOCK_RE = /^(no|false|0|off)$/i;
+  var BARE_DELIM_RE = /^\s*:?-{3,}:?\s*$/;
+
+  function invalidLockError(noteLabel) {
+    return new Error('Invalid password/lock table in note "' + String(noteLabel || '') + '": include a "name | value" header row and a non-empty password.');
+  }
+
+  function normalizeLockKey(value) {
+    return String(value || '').trim().toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  }
+
+  function rawCellText(value) {
+    return decodeEntities(stripTags(String(value || ''))).trim();
+  }
+
+  function plainCell(value) {
+    return decodeEntities(
+      String(value || '')
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/<[^>]+>/g, '')
+    )
+      .replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
+      .trim()
+      .replace(/^(?:\*\*|__|`)(.*)(?:\*\*|__|`)$/, '$1')
+      .replace(/^[*_`]+|[*_`]+$/g, '')
+      .trim();
+  }
+
+  function rowHasLockKey(cells) {
+    for (var i = 0; i < cells.length; i += 1) {
+      if (LOCK_KEYS[normalizeLockKey(plainCell(cells[i]))]) return true;
+    }
+    return false;
+  }
+
+  function isBareDelimiterLine(line) {
+    return BARE_DELIM_RE.test(String(line || ''));
+  }
+
+  function isPipeOrBareDelimLine(line) {
+    return String(line || '').indexOf('|') !== -1 || isBareDelimiterLine(line);
+  }
+
+  function isPipeDelimiterCells(cells) {
+    return cells.length > 0 && cells.every(function (c) {
+      return /^:?-{3,}:?$/.test(c.trim());
+    });
+  }
+
+  function inspectNoteLockState(html, markdown, noteLabel) {
+    var hasLock = false;
+    var tableMatches = String(html || '').match(/<table\b[\s\S]*?<\/table>/gi) || [];
+    for (var t = 0; t < tableMatches.length; t += 1) {
+      var rows = [];
+      var trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+      var trm;
+      while ((trm = trRe.exec(tableMatches[t])) !== null) {
+        var cells = [];
+        var cellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
+        var cm;
+        while ((cm = cellRe.exec(trm[1])) !== null) {
+          cells.push(rawCellText(cm[1]));
+        }
+        if (cells.length) rows.push(cells);
+      }
+      if (!rows.length) continue;
+      var header = rows[0].map(function (c) { return normalizeHeaderKey(plainCell(c)); });
+      var nameIdx = header.indexOf('name');
+      var valueIdx = header.indexOf('value');
+      if (nameIdx !== -1 && valueIdx !== -1) {
+        for (var r = 1; r < rows.length; r += 1) {
+          if (rows[r].length !== rows[0].length) {
+            for (var rm = r; rm < rows.length; rm += 1) {
+              if (rowHasLockKey(rows[rm])) {
+                throw invalidLockError(noteLabel);
+              }
+            }
+            break;
+          }
+          var nameKey = normalizeLockKey(plainCell(rows[r][nameIdx]));
+          if (LOCK_KEYS[nameKey]) {
+            var val = rows[r][valueIdx].trim();
+            if (nameKey === 'password' || nameKey === '密码') {
+              if (!val) throw invalidLockError(noteLabel);
+              hasLock = true;
+            } else {
+              var boolVal = plainCell(rows[r][valueIdx]);
+              if (TRUTHY_LOCK_RE.test(boolVal)) {
+                hasLock = true;
+              } else if (!FALSY_LOCK_RE.test(boolVal)) {
+                throw invalidLockError(noteLabel);
+              }
+            }
+          }
+        }
+      } else {
+        for (var r2 = 0; r2 < rows.length; r2 += 1) {
+          if (LOCK_KEYS[normalizeLockKey(plainCell(rows[r2][0]))]) {
+            throw invalidLockError(noteLabel);
+          }
+        }
+      }
+    }
+
+    if (typeof markdown === 'string' && markdown.trim()) {
+      var lines = markdown.split(/\r?\n/);
+      var inFence = false;
+      var fenceChar = '';
+      var fenceLen = 0;
+      var li = 0;
+      while (li < lines.length) {
+        var line = lines[li];
+        var fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+        if (fm) {
+          if (!inFence) {
+            inFence = true;
+            fenceChar = fm[1].charAt(0);
+            fenceLen = fm[1].length;
+          } else if (fm[1].charAt(0) === fenceChar && fm[1].length >= fenceLen && fm[2].trim() === '') {
+            inFence = false;
+          }
+          li += 1;
+          continue;
+        }
+        if (!inFence && line.indexOf('|') !== -1 && splitPipeRow(line).length >= 2) {
+          var hdrCells = splitPipeRow(line);
+          var hdrKeys = hdrCells.map(function (c) { return normalizeHeaderKey(plainCell(c)); });
+          var nIdx = hdrKeys.indexOf('name');
+          var vIdx = hdrKeys.indexOf('value');
+          var looksLikeSettings = nIdx !== -1 && vIdx !== -1;
+          var nextLine = li + 1 < lines.length ? lines[li + 1] : '';
+          var hasPipeDelim = nextLine.indexOf('|') !== -1;
+          var delimCells = hasPipeDelim ? splitPipeRow(nextLine) : [];
+          var validDelim = hasPipeDelim && delimCells.length === hdrCells.length && isPipeDelimiterCells(delimCells);
+          if (looksLikeSettings && validDelim) {
+            li += 2;
+            while (li < lines.length && lines[li].indexOf('|') !== -1) {
+              var rowCells = splitPipeRow(lines[li]);
+              if (rowCells.length !== hdrCells.length) {
+                while (li < lines.length && lines[li].indexOf('|') !== -1) {
+                  if (rowHasLockKey(splitPipeRow(lines[li]))) {
+                    throw invalidLockError(noteLabel);
+                  }
+                  li += 1;
+                }
+                break;
+              }
+              var mdNameKey = normalizeLockKey(plainCell(rowCells[nIdx]));
+              if (LOCK_KEYS[mdNameKey]) {
+                var mdVal = rawCellText(rowCells[vIdx]);
+                if (mdNameKey === 'password' || mdNameKey === '密码') {
+                  if (!mdVal) throw invalidLockError(noteLabel);
+                  hasLock = true;
+                } else {
+                  var mdBool = plainCell(rowCells[vIdx]);
+                  if (TRUTHY_LOCK_RE.test(mdBool)) {
+                    hasLock = true;
+                  } else if (!FALSY_LOCK_RE.test(mdBool)) {
+                    throw invalidLockError(noteLabel);
+                  }
+                }
+              }
+              li += 1;
+            }
+          } else if (looksLikeSettings) {
+            li += 1;
+            if (li < lines.length && isBareDelimiterLine(lines[li])) {
+              li += 1;
+            }
+            while (li < lines.length && isPipeOrBareDelimLine(lines[li])) {
+              if (!isBareDelimiterLine(lines[li]) && rowHasLockKey(splitPipeRow(lines[li]))) {
+                throw invalidLockError(noteLabel);
+              }
+              li += 1;
+            }
+          } else {
+            var skipDelim = hasPipeDelim && isPipeDelimiterCells(delimCells);
+            var rowIdx = 0;
+            while (li < lines.length && lines[li].indexOf('|') !== -1) {
+              if (!(skipDelim && rowIdx === 1)) {
+                var otherCells = splitPipeRow(lines[li]);
+                if (LOCK_KEYS[normalizeLockKey(plainCell(otherCells[0]))]) {
+                  throw invalidLockError(noteLabel);
+                }
+              }
+              li += 1;
+              rowIdx += 1;
+            }
+          }
+          continue;
+        }
+        li += 1;
+      }
+    }
+
+    return { hasLock: hasLock };
   }
 
   function notePrimaryKey(id) {
@@ -803,10 +1021,13 @@
       notesBySectionKey[fKey].push(meta);
     }
 
+    var isRepoPrivate = String(input.repoPrivate || '0') === '1';
+
     // Build previous note indices for matching and id/uuid preservation
     var prevRootNote = prevSnapshot && prevSnapshot.root && Array.isArray(prevSnapshot.root.notes)
       ? prevSnapshot.root.notes[0] || null
       : null;
+    var prevKnownSections = Object.create(null);
     var prevSectionIdByKey = Object.create(null);
     var prevNonEmptySections = [];
     var prevTripleMap = Object.create(null);
@@ -819,6 +1040,7 @@
         var sec = prevSnapshot.sections[ps];
         if (!sec || !sec.name) continue;
         var sKey = normalizeFolderKey(sec.name);
+        prevKnownSections[sKey] = true;
         if (sec.id) prevSectionIdByKey[sKey] = sec.id;
         var sNotes = Array.isArray(sec.notes) ? sec.notes : [];
         var visibleInPrev = 0;
@@ -852,13 +1074,34 @@
     }
 
     var todoNotes = [];
-    if (prevRootNote && prevRootNote.modified) {
+    var prevRootCreatedIso = '';
+    if (prevRootNote && prevRootNote.created) {
+      try {
+        prevRootCreatedIso = toUtcIso(prevRootNote.created);
+      } catch (_e) {
+        prevRootCreatedIso = '';
+      }
+    }
+    var isStarterOrForeignRoot = !prevSnapshot ||
+      prevSnapshot.exporter !== 'shortcuts-cherri' ||
+      !prevSnapshot.root ||
+      normalizeFolderKey(prevSnapshot.root.name || '') !== rootFolderKey ||
+      !prevRootNote ||
+      !prevRootCreatedIso ||
+      prevRootCreatedIso !== rootCur.createdIso;
+    if (!isStarterOrForeignRoot && prevRootNote && prevRootNote.modified) {
       var prevRootModIso = toUtcIso(prevRootNote.modified);
       if (Date.parse(rootCur.modifiedIso) < Date.parse(prevRootModIso)) {
         throw new Error('Local root index note "' + rootCur.name + '" modified time (' + rootCur.modifiedIso + ') is older than remote (' + prevRootModIso + '). Wait for iCloud sync to finish and retry.');
       }
     }
     var rootReuse = canReuseNote(prevRootNote, rootCur, remoteMedia, remoteAttachments);
+    if (rootReuse && prevRootNote) {
+      var rootLock = inspectNoteLockState(prevRootNote.body, prevRootNote.markdown, rootCur.name);
+      if (!isRepoPrivate && rootLock.hasLock) {
+        throw new Error('Repository is Public, but note "' + rootCur.name + '" uses password/lock settings. Make your GitHub repository Private before syncing locked notes.');
+      }
+    }
     var rootPlan = {
       slotKey: '__root__',
       sectionKey: '__root__',
@@ -967,6 +1210,12 @@
         }
       }
       var isReused = canReuseNote(prevNote, entry.cur, remoteMedia, remoteAttachments);
+      if (isReused && prevNote) {
+        var reusedLock = inspectNoteLockState(prevNote.body, prevNote.markdown, entry.cur.name);
+        if (!isRepoPrivate && reusedLock.hasLock) {
+          throw new Error('Repository is Public, but note "' + entry.cur.name + '" uses password/lock settings. Make your GitHub repository Private before syncing locked notes.');
+        }
+      }
       var planItem = {
         slotKey: entry.slotKey,
         sectionKey: entry.sectionKey,
@@ -1015,6 +1264,15 @@
       }
     }
 
+    var isFirstShortcutSync = isStarterOrForeignRoot;
+    var addedSections = [];
+    for (var asIdx = 0; asIdx < plannedSections.length; asIdx += 1) {
+      var pSecItem = plannedSections[asIdx];
+      if (isFirstShortcutSync || !prevKnownSections[pSecItem.key]) {
+        addedSections.push(pSecItem);
+      }
+    }
+
     var confirmReasons = [];
     if (prevPublicCount >= 2 && newPublicCount < prevPublicCount * 0.5) {
       confirmReasons.push('public notes dropped from ' + prevPublicCount + ' to ' + newPublicCount);
@@ -1022,9 +1280,33 @@
     if (disappeared.length > 0) {
       confirmReasons.push('non-empty sections removed or emptied: ' + disappeared.join(', '));
     }
-    var confirmDrop = confirmReasons.length > 0;
+
+    var confirmParts = [];
+    if (isFirstShortcutSync || addedSections.length > 0) {
+      var visibilityLabel = isRepoPrivate ? 'Private' : 'Public';
+      var secSummaries = [];
+      for (var ssi = 0; ssi < addedSections.length; ssi += 1) {
+        var aSec = addedSections[ssi];
+        var sampleTitles = [];
+        var maxSamples = Math.min(2, aSec.notes.length);
+        for (var sti = 0; sti < maxSamples; sti += 1) {
+          sampleTitles.push('"' + aSec.notes[sti].name + '"');
+        }
+        var countLabel = aSec.notes.length === 1 ? '1 note' : (aSec.notes.length + ' notes');
+        var extraCount = aSec.notes.length > 2 ? ', ...' : '';
+        secSummaries.push(aSec.name + ' (' + countLabel + (sampleTitles.length ? ': ' + sampleTitles.join(', ') + extraCount : '') + ')');
+      }
+      var previewHeading = isFirstShortcutSync
+        ? 'First sync to ' + visibilityLabel + ' repository'
+        : 'New section(s) for ' + visibilityLabel + ' repository';
+      confirmParts.push(previewHeading + ': ' + secSummaries.join('; ') + '. Confirm no identically named private Apple Notes folder was matched.');
+    }
+    if (confirmReasons.length > 0) {
+      confirmParts.push('Detected major content drop: ' + confirmReasons.join('; ') + '.');
+    }
+    var confirmDrop = confirmParts.length > 0;
     var confirmDropMsg = confirmDrop
-      ? 'Detected major content drop: ' + confirmReasons.join('; ') + '. Continue syncing and overwrite remote snapshot?'
+      ? confirmParts.join(' ') + ' This updates the remote GitHub snapshot only and never deletes notes in Apple Notes. Continue syncing?'
       : '';
 
     var existingMedia = {};
@@ -1040,6 +1322,7 @@
     }
 
     var state = {
+      repoPrivate: isRepoPrivate ? '1' : '0',
       rootFolderName: rootFolderName,
       rootFolderId: prevSnapshot && prevSnapshot.root && prevSnapshot.root.id ? prevSnapshot.root.id : '',
       publicNotesSha: publicNotesSha,
@@ -1095,6 +1378,7 @@
     }
 
     var state = JSON.parse(base64ToUtf8(input.stateB64));
+    var isRepoPrivate = String(state.repoPrivate || '0') === '1';
     var prevSnapshot = decodeBlobJson(state.publicNotesSha, input.publicNotesRespB64, 'notes-export/public-notes.json');
     var prevRoutes = state.prevRoutes || { version: 1, notes: {} };
     var remoteMedia = state.remoteMedia || {};
@@ -1275,6 +1559,7 @@
       };
     }
 
+    var seenRoutesInBuild = Object.create(null);
     for (var rs = 0; rs < sectionsOut.length; rs += 1) {
       var sec = sectionsOut[rs];
       var secSlug = assertSafeSectionKey(normalizeFolderKey(sec.name), sec.name);
@@ -1285,6 +1570,11 @@
         var customSlug = extractCustomSlugFromBody(note.body, note.markdown);
         var slug = customSlug || slugify(note.name);
         var curRoute = '/' + secSlug + '/' + slug + '/';
+        var routeCmpKey = curRoute.normalize('NFC').toLocaleLowerCase();
+        if (seenRoutesInBuild[routeCmpKey] !== undefined) {
+          throw new Error('Duplicate note URL ' + curRoute + ' in section "' + sec.name + '" between "' + seenRoutesInBuild[routeCmpKey] + '" and "' + note.name + '". Rename one note or set a custom slug in a name | value table.');
+        }
+        seenRoutesInBuild[routeCmpKey] = note.name;
         var prevRec = nextRouteNotes[rKey];
         var aliasSet = Object.create(null);
         var aliases = prevRec && Array.isArray(prevRec.aliases) ? prevRec.aliases : [];
@@ -1315,6 +1605,12 @@
     }
     for (var aon = 0; aon < allOutNotes.length; aon += 1) {
       var outNote = allOutNotes[aon];
+      if (!isRepoPrivate) {
+        var outLock = inspectNoteLockState(outNote.body, outNote.markdown, outNote.name);
+        if (outLock.hasLock) {
+          throw new Error('Repository is Public, but note "' + outNote.name + '" uses password/lock settings. Make your GitHub repository Private before syncing locked notes.');
+        }
+      }
       collectHtmlMediaRefs(outNote.body, refMedia);
       if (typeof outNote.markdown === 'string') {
         collectMarkdownMediaRefs(outNote.markdown, refMedia);

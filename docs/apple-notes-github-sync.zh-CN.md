@@ -83,23 +83,24 @@ Memoire
 ### 图片与图库
 
 - 静态图片（JPEG、PNG、HEIC、HEIF、WebP、AVIF、TIFF、BMP 等）在端侧处理：当宽或高超过 `1920px` 时等比缩放最长边至 `1920px`，再转为 JPEG（质量 `0.85`）并去除 EXIF 元数据。
-- GIF 图片保留原文件字节与动图特性，不转码为 JPEG。
+- GIF 图片保留原文件字节与动图特性，不转码为 JPEG，且单文件上限同样为 `15 MB`（`15728640` 字节）；超出时弹窗提示优化或改用外部链接并中止同步。
 - 媒体按内容 32 位小写 MD5 命名与去重，存放于 `notes-export/media/<32位MD5>.<ext>`。
 - 正文 `body` HTML 中所有 `<img>` 均改写为 `moire-media://media/<32位MD5>.<ext>`，不再嵌入 `data:image/` Base64 字符串。
 - 连续多张且不含非空文字的图片块，在融合后的 `markdown` 中输出为 `::moire-gallery` 区块，单张图片输出 `![](moire-media://media/<32位MD5>.<ext>)`。
 
 ### 非图片附件
 
-- 仅允许与 `src/lib/server/content.ts` 中 `assetModules` 一致的非图片扩展名：`pdf`、`m4a`、`mp3`、`aac`、`wav`、`ogg`、`oga`、`mp4`、`m4v`、`mov`、`webm`、`zip`、`csv`、`txt`、`doc`、`docx`、`xls`、`xlsx`、`ppt`、`pptx`、`key`、`numbers`、`pages`、`bin`、`svg`，同步至 `notes-export/media/attachments/<32位MD5>.<ext>`。
-- 未列入上述白名单的非图片扩展名（例如 `.md`、`.json`、`.rtf`）会在上传前直接拒绝并弹窗中止本次同步。
-- 单文件大小上限为 `15 MB`（`15728640` 字节）。超出上限时，快捷指令会弹窗提示改用外部链接并中止本次同步。
+- 仅允许与 `src/lib/server/content.ts` 中 `assetModules` 一致的非图片扩展名：`pdf`、`m4a`、`mp3`、`aac`、`wav`、`ogg`、`oga`、`mp4`、`m4v`、`mov`、`webm`、`zip`、`csv`、`txt`、`doc`、`docx`、`xls`、`xlsx`、`ppt`、`pptx`、`key`、`numbers`、`pages`、`bin`（已移除 `.svg`），同步至 `notes-export/media/attachments/<32位MD5>.<ext>`。
+- 未列入上述白名单的非图片扩展名（例如 `.svg`、`.md`、`.json`、`.rtf`）会在上传前直接拒绝并弹窗中止本次同步。
+- 单文件大小上限为 `15 MB`（`15728640` 字节），同时适用于非图片附件与 GIF。超出上限时，快捷指令会弹窗提示改用外部链接并中止本次同步。
 - 若读取到空文件 MD5（`d41d8cd98f00b204e9800998ecf8427e`），说明 iCloud 尚未将该附件下载到本地；快捷指令会弹窗提示先在备忘录 App 中打开对应笔记后再重试。
 
 ### 增量复用、内链与改名别名
 
-- 每次运行先拉取 `HEAD` 提交的完整 Git 树（若返回 `truncated === true` 则中止），索引 `notes-export/media/**` 及 `public-notes.json`、`note-routes.json` 的 blob SHA。
+- 每次运行先调用 `GET /repos/{owner}/{repo}` 读取仓库可见性（`private`），再拉取分支引用与 `HEAD` 提交的完整 Git 树（若返回 `truncated === true` 则中止），并索引 `notes-export/media/**` 及 `public-notes.json`、`note-routes.json` 的 blob SHA。
 - 读取 `notes-export/public-notes.json` 和 `notes-export/note-routes.json` 时通过 `GET /git/blobs/{sha}` 获取，避开 GitHub `/contents/` 接口的 `1 MB` 限制。
-- 与上一份快照匹配时，优先按 `(sectionKey, createdIso, name)` 匹配，其次按唯一的 `createdIso` 追踪改名或跨栏目移动；若本地匹配到的笔记修改时间早于远端记录，会中止并提示等待 iCloud 同步完成，避免回滚远端较新内容。
+- 与上一份快照匹配时，优先按 `(sectionKey, createdIso, name)` 匹配，其次按唯一的 `createdIso` 追踪改名或跨栏目移动；若本地匹配到的笔记修改时间早于远端记录，会中止并提示等待 iCloud 同步完成，避免回滚远端较新内容。对于根 `index` 笔记，修改时间回退检查仅在继续同一份 `shortcuts-cherri` 根笔记（规范化 `root_folder` 名称与 `createdIso` 均匹配）时执行，因此首次从示例站点迁移允许本地 `index` 时间戳更早。
+- `snapshot-planner.js` 会在规划阶段检查复用笔记，`note-processor.js` 与 `Memoire-Sync` 则会在上传**该篇笔记自身**的图片/附件 blob 及创建 Git tree/commit 之前校验每篇变动笔记的锁定表：若表格包含锁定键（`password`、`密码`、`locked`、`锁定`、`private`）但缺少有效的 `name | value` 表头行（管道表还需分隔行及匹配列数），或密码为空，立即中止同步。密码单元格原样保留特殊 Markdown 字符。若在**公开仓库**中检测到密码/锁定设置，同步会在上传该笔记正文或媒体 blob 前中止，且不创建任何 Git 提交（同轮运行中若排在前面的非锁定变动笔记已先上传 blob，则会留在未引用状态；详见 [单篇笔记密码锁](./configuration.zh-CN.md#单篇笔记密码锁)）。
 - 当未变动笔记的 `modified`、`name`、`pinned`、`tags` 均一致，且其引用的媒体与附件均存在于远端 Git 树中时，直接复用旧记录，不重复上传。
 - 笔记改名或移动时，会保留原有的 `id` / `uuid`，并将旧规范路径追加至 `notes-export/note-routes.json` 的 `aliases` 字段，维持旧 URL 重定向。
 - **内部笔记链接边界**：构建脚本在 `note.markdown` 路径下仍会解析 `[文本](applenotes:note/...)` / `[文本](x-coredata://...)` 内链，但仅当目标笔记已携带真实 UUID/PK（例如从 Mac 导出器迁移而来的既有笔记）时才可解析。仅通过 Apple 快捷指令新建并同步的新笔记不暴露 Notes UUID，无法作为 `applenotes:` 内链目标。
@@ -107,8 +108,9 @@ Memoire
 ## 原子提交与安全保护
 
 - **单次原子提交**：通过 Git Data API（`POST /git/blobs` -> `POST /git/trees` -> `POST /git/commits` -> `PATCH /git/refs/heads/<branch>`）在单个提交中完成变更（提交信息格式 `sync(notes): <summary>`），仅写入 `notes-export/**`（`public-notes.json`、`note-routes.json`、新增媒体/附件），不会改动 `site.config.json` 或其他仓库文件。
+- **前置重名 URL 校验**：提交前，`snapshot-planner.js` 会检查同一栏目下规范化后的笔记路由是否重复（例如两篇笔记都解析为 `/blog/my-note/`），若冲突则直接中止并提示重命名其中一篇或在 `name | value` 表中指定自定义 `slug`。
 - **孤儿媒体清理**：上一份快照曾引用、但本次已不再被任何公开笔记引用的 `notes-export/media/**` 文件，会在同一次 Git Tree 提交中以 `sha: null` 一并删除（未在上一份快照中记录的手工文件不会被误删）。
-- **异常删除确认**：若上一份快照公开笔记数 `>= 2` 且本次数量低于上一份的 `50%`（下降超过 `50%`），或者任一此前非空的公开栏目整体消失，快捷指令会弹出确认对话框，经确认后才继续提交。首次同步覆盖示例站点时，确认该提示即可在单次提交中替换示例笔记并自动清理全部 6 张示例图片。
+- **首次同步 / 新增栏目预览与骤降确认**：在首次 `shortcuts-cherri` 同步以及每次相较上一快照出现新栏目时，`Memoire-Sync` 会弹出确认预览，列出目标仓库可见性（`Private` 或 `Public`）、栏目、笔记数量和最多 2 个示例标题，并提醒核对未匹配到同名的私密文件夹。该提示与内容骤降保护（上一快照公开笔记数 `>= 2` 且下降超过 `50%`，或此前非空公开栏目整体消失）合并展示，并明确说明确认操作仅更新远端 GitHub 快照，不会删除 Apple Notes 中的笔记。首次同步覆盖示例站点时，确认后即可在单次提交中替换示例笔记并自动清理全部 6 张示例图片。
 - **静默无变化模式**：顶部配置项 `notify_on_noop` 默认为 `false`。未检测到变更时直接静默退出，不创建空提交也不打扰用户，适合配合 iOS 个人自动化「当备忘录关闭时」自动运行。若需要每次收到提示，可手动改为 `true`。
 
 ## 快照格式与向后兼容
@@ -145,7 +147,7 @@ Memoire
 
 ### 从 GitHub Releases 安装（推荐）
 
-绝大多数用户无需在本地安装 Cherri。直接从 GitHub Releases 在 iPhone 或 Mac 上下载公开签名的空白快捷指令：
+绝大多数用户无需在本地安装 Cherri。直接从 GitHub Releases 在 iPhone 或 Mac 上下载公开签名的空白快捷指令（最新发布含 `v0.1.1` 加固更新）：
 
 - [`Memoire-Sync.shortcut`](https://github.com/guoyingwei6/memoire/releases/latest/download/Memoire-Sync.shortcut)
 
@@ -186,10 +188,10 @@ MEMOIRE_SKIP_LOCAL_CONFIG=1 MEMOIRE_SIGN_MODE=anyone node shortcuts/build.mjs
 | `root_folder` | Apple Notes 公开父文件夹名（默认 `Memoire`，零文件夹 UUID 绑定）。本地构建自动保留 `Shortcuts.sqlite` 中 `Memoire-Sync` 的自定义值，并支持 `MEMOIRE_ROOT_FOLDER` 覆盖；空白模板模式（`MEMOIRE_SKIP_LOCAL_CONFIG=1`）保留 `Memoire` 默认值。编译后按纯字面量文本写入，父文件夹改名只需改此处，无需重建 |
 | `notify_on_noop` | 默认 `false`（无变化静默退出） |
 
-### iPhone 自动化建议
+### iPhone 自动化建议（可选）
 
 1. 将 `Memoire-Sync.shortcut` 导入 iPhone 的快捷指令 App，先手动运行一次确认权限与首个提交正常。
-2. 在「自动化」中新建个人自动化，触发条件选择 **「App」->「备忘录」->「已关闭」**，设为「立即运行」，动作选择运行 `Memoire-Sync`。
+2. 按需在「自动化」中新建个人自动化，触发条件选择 **「App」->「备忘录」->「已关闭」**，设为「立即运行」，动作选择运行 `Memoire-Sync`。它会在关闭备忘录时发起轻量 GitHub API 检查，仅在有变动时提交（Cloudflare Pages Free 每月含 500 次构建额度）。
 3. 保持 `notify_on_noop = false`，这样浏览备忘录但未做改动时不会弹窗打扰。
 
 ## 可选回退：macOS LaunchAgent
@@ -251,6 +253,7 @@ cat logs/notes-publish-last.json
 LaunchAgent 回退链路保留以下保护机制：
 
 - **分支与暂存区门禁**：校验当前分支必须为 `main`，导出前后均拒绝无关暂存文件，提交时仅暂存 `notes-export/`（`public-notes.json`、`media/`、`note-routes.json`）。
+- **草稿目录与 `.svg` 跳过**：可选的 `scripts/notes/export-macos-notes.mjs` 除跳过 `_` 前缀笔记标题外，也会跳过 `_` 前缀子文件夹（除非显式包含草稿），并排除 `.svg` 附件导出。
 - **候选文件写入、替换与失败清理**：导出先写入候选快照 `logs/public-notes.candidate.json` 与候选路由表 `logs/note-routes.candidate.json`。若导出或健康状态检查失败（`exportDiagnostics.status !== "ok"`，或笔记/标签/附件/图片数量下降超过 `MOIRE_NOTES_MAX_DROP_RATIO` 阈值，默认 `0.5`），会自动清理本次新增媒体与候选文件，不影响现有快照。检查通过后，`note-routes.json` 与 `public-notes.json` 通过两次独立的 `renameSync` 调用分别替换（若第二次 `renameSync` 失败，不提供跨文件回滚），随后清理未引用媒体。
 - **推送前 `remote/main..HEAD` 范围校验与补推**：推送前（默认开启远端同步）在提交完成后（或补推未推送提交前）执行 `git pull --rebase origin main`，随后检查 `remote/main..HEAD` 范围内提交触及的所有文件均位于 `notes-export/` 下；若此前因断网残留仅涉及 `notes-export/` 的未推送提交，下一轮无新变更时会自动变基、复核并补推。
 - **诊断文件说明**：`exportDiagnostics` 会随快照写入 `notes-export/public-notes.json`，完整的导出运行日志与运行态统计写入 `logs/notes-export-last.json`；`logs/notes-publish-last.json` 记录最近一次有变更发布的健康度、清理媒体数、提交号与推送状态，无变化（no-op）运行会直接退出且不更新该文件。若某轮失败，`launchd` 会在下一个间隔重试。

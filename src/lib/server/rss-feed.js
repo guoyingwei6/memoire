@@ -10,6 +10,7 @@ export { absoluteFeedUrl, isFeedCollection, isFeedPost } from '../feed-policy.js
 /** @param {string} value */
 export function escapeXml(value) {
   return value
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -40,7 +41,7 @@ export function selectFeedPosts(posts, collectionRoute = null, includeDescendant
  *   channelTitle: string,
  *   channelRoute: string,
  *   description: string,
- *   posts: Array<{ route: string, title: string, summary: string, created: string | null }>
+ *   posts: Array<{ route: string, title: string, summary: string, created: string | null, imageCount?: number }>
  * }} input
  */
 export function renderRssFeed({ siteUrl, channelTitle, channelRoute, description, posts }) {
@@ -50,6 +51,9 @@ export function renderRssFeed({ siteUrl, channelTitle, channelRoute, description
     const pubDate = timestamp && !Number.isNaN(timestamp.valueOf())
       ? `<pubDate>${timestamp.toUTCString()}</pubDate>`
       : '';
+    const descriptionText = !post.summary && Number(post.imageCount) > 0
+      ? `${post.imageCount} ${post.imageCount === 1 ? 'photo' : 'photos'}`
+      : post.summary;
 
     return `
     <item>
@@ -57,7 +61,7 @@ export function renderRssFeed({ siteUrl, channelTitle, channelRoute, description
       <link>${postUrl}</link>
       <guid>${postUrl}</guid>
       ${pubDate}
-      <description>${escapeXml(post.summary)}</description>
+      <description>${escapeXml(descriptionText)}</description>
     </item>`;
   }).join('');
 

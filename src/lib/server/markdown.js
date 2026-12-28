@@ -198,9 +198,38 @@ function renderImageHtml(token, options, imageState = { seenPrimaryImage: false 
   return `<img loading="lazy" decoding="async" src="${escapeHtml(href)}" alt="${alt}"${title}>`;
 }
 
+/** @param {string} rawHref */
+function isSafeAttachmentHref(rawHref) {
+  const value = String(rawHref || '').trim();
+  if (!value) return false;
+  if (/^[a-z][a-z\d+.-]*:/i.test(value)) return false;
+  if (value.startsWith('/') || value.includes('\\') || /[?#]/.test(value)) return false;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    return false;
+  }
+  if (decoded.startsWith('/') || decoded.includes('\\') || /[?#]/.test(decoded)) return false;
+  if (/\.svg$/i.test(decoded)) return false;
+  const segments = decoded.split('/');
+  let seenNonParent = false;
+  for (const segment of segments) {
+    if (!segment || segment === '.') return false;
+    if (segment === '..') {
+      if (seenNonParent) return false;
+      continue;
+    }
+    seenNonParent = true;
+  }
+  return /^(?:\.\.\/)*media\/attachments\/[^/\u0000-\u001f\u007f]+$/.test(decoded);
+}
+
 /** @param {Record<string, string>} fields @param {RenderMarkdownOptions} options */
 function renderAttachmentHtml(fields, options) {
-  const href = options.resolveImageHref(fields.href || '');
+  const rawHref = String(fields.href || '').trim();
+  if (!isSafeAttachmentHref(rawHref)) return '';
+  const href = options.resolveImageHref(rawHref);
   if (!href) return '';
   const type = normalizeAttachmentType(fields.type);
   const title = fields.title || 'Attachment';
@@ -279,18 +308,51 @@ function parseAttachmentFields(body) {
  * @param {RenderMarkdownOptions} options
  */
 function extractAttachmentBlocks(markdown, options) {
+  const lines = String(markdown || '').split(/\r?\n/);
   /** @type {string[]} */
   const blocks = [];
-  const body = String(markdown || '').replace(
-    /^::moire-attachment[ \t]*\n([\s\S]*?)^::[ \t]*(?:\n|$)/gm,
-    (_match, fieldsBody) => {
-      const marker = `MOIRE_ATTACHMENT_BLOCK_${blocks.length}`;
-      const fields = parseAttachmentFields(String(fieldsBody || ''));
-      blocks.push(renderAttachmentHtml(fields, options));
-      return `\n\n${marker}\n\n`;
+  /** @type {string[]} */
+  const output = [];
+  /** @type {{ marker: '`' | '~', length: number } | null} */
+  let fence = null;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const fenceMatch = lines[index].match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = /** @type {'`' | '~'} */ (fenceMatch[1][0]);
+      const length = fenceMatch[1].length;
+      if (!fence) {
+        fence = { marker, length };
+      } else if (
+        fence.marker === marker
+        && length >= fence.length
+        && /^\s*$/.test(lines[index].slice(fenceMatch[0].length))
+      ) {
+        fence = null;
+      }
+      output.push(lines[index]);
+      continue;
     }
-  );
-  return { body, blocks };
+    if (!fence && /^::moire-attachment[ \t]*$/.test(lines[index])) {
+      let closeIndex = -1;
+      for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+        if (/^::[ \t]*$/.test(lines[cursor])) {
+          closeIndex = cursor;
+          break;
+        }
+      }
+      if (closeIndex !== -1) {
+        const marker = `MOIRE_ATTACHMENT_BLOCK_${blocks.length}`;
+        const fields = parseAttachmentFields(lines.slice(index + 1, closeIndex).join('\n'));
+        blocks.push(renderAttachmentHtml(fields, options));
+        output.push('', marker, '');
+        index = closeIndex;
+        continue;
+      }
+    }
+    output.push(lines[index]);
+  }
+  return { body: output.join('\n'), blocks };
 }
 
 /**
@@ -302,7 +364,7 @@ function restoreAttachmentBlocks(html, blocks) {
   blocks.forEach((block, index) => {
     const marker = `MOIRE_ATTACHMENT_BLOCK_${index}`;
     const pattern = new RegExp(`<p>\\s*${marker}\\s*<\\/p>|${marker}`, 'g');
-    output = output.replace(pattern, block);
+    output = output.replace(pattern, () => block);
   });
   return output;
 }
@@ -470,8 +532,11 @@ function cardEmbed(options) {
   const preview = options.image
     ? `<img src="${escapeHtml(options.image)}" alt="${escapeHtml(options.imageAlt || '')}" loading="lazy" decoding="async">`
     : `<span aria-hidden="true">${escapeHtml(options.icon || (options.map ? '🗺️' : '↗'))}</span>`;
+  const metaText = options.map
+    ? `${options.description} · ${options.domain}`
+    : `${options.eyebrow} · ${options.domain}`;
 
-  return `<div class="link-embed link-embed-card ${escapeHtml(options.className)}"><a class="link-card" href="${escapeHtml(options.href)}" target="_blank" rel="noreferrer"><span class="link-card-body"><span class="link-card-eyebrow">${escapeHtml(options.eyebrow)}</span><strong>${escapeHtml(options.title)}</strong><span>${escapeHtml(options.description)}</span><small>${escapeHtml(options.domain)}</small></span><span class="link-card-preview ${options.map ? 'link-card-map-preview' : ''}">${preview}</span></a></div>`;
+  return `<div class="link-embed link-embed-card ${escapeHtml(options.className)}"><a class="link-card" href="${escapeHtml(options.href)}" target="_blank" rel="noreferrer"><span class="link-card-body"><strong>${escapeHtml(options.title)}</strong><small>${escapeHtml(metaText)}</small></span><span class="link-card-preview ${options.map ? 'link-card-map-preview' : ''}">${preview}</span></a></div>`;
 }
 
 /** @param {URL} url */

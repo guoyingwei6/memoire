@@ -18,22 +18,31 @@
   const currentLightboxImage = $derived(lightbox ? lightbox.images[lightbox.index] : null);
   const hasMultipleLightboxImages = $derived((lightbox?.images.length ?? 0) > 1);
   const currentYear = new Date().getFullYear();
+  const navItems = $derived(data?.navigation ?? config.navigation ?? []);
+  const headerNavItems = $derived(data?.headerNavigation ?? config.headerNavigation ?? []);
+  const footerEntries = $derived(data?.footerEntries ?? []);
+  const footerLinks = $derived(data?.footerLinks ?? config.footerLinks ?? []);
+  const showFooter = $derived(data?.showFooter ?? config.features.footer);
   const sidebarNavigation = $derived(
-    data.navigation.some((item: { href: string }) => item.href === '/search/')
-      ? data.navigation
-      : [...data.navigation, { icon: '🔍', label: 'Search', href: '/search/', external: false }]
+    navItems.some((item: { href: string }) => item.href === '/search/')
+      ? navItems
+      : [...navItems, { icon: '🔍', label: 'Search', href: '/search/', external: false }]
   );
 
   const base = resolve('').slice(0, -1);
   const localHref = (href: string) => href.startsWith('/') ? `${base}${href}` || '/' : href;
+
+  const stripTrailingSlash = (value: string) => value.length > 1 ? value.replace(/\/+$/, '') : value;
 
   const isSelected = (href: string) => {
     if (!href.startsWith('/')) return false;
     const pathname = base && page.url.pathname.startsWith(base)
       ? page.url.pathname.slice(base.length) || '/'
       : page.url.pathname;
-    if (href === '/') return pathname === '/';
-    return pathname.startsWith(href);
+    const normalizedPath = stripTrailingSlash(pathname);
+    const normalizedHref = stripTrailingSlash(href);
+    if (normalizedHref === '/') return normalizedPath === '/';
+    return normalizedPath === normalizedHref || normalizedPath.startsWith(`${normalizedHref}/`);
   };
 
   $effect(() => {
@@ -116,15 +125,21 @@
       else if (event.key === 'ArrowRight') showLightboxImage(1);
       return;
     }
+    if (menuOpen && event.key === 'Escape') {
+      menuOpen = false;
+      return;
+    }
     if (event.defaultPrevented || event.isComposing || isTypingTarget(event.target)) return;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      void goto(localHref('/search/'));
+      if (isSelected('/search/')) document.getElementById('site-search')?.focus();
+      else void goto(localHref('/search/'));
       return;
     }
     if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
-      void goto(localHref('/search/'));
+      if (isSelected('/search/')) document.getElementById('site-search')?.focus();
+      else void goto(localHref('/search/'));
     }
   };
 
@@ -159,15 +174,12 @@
   ontouchend={handleLightboxTouchEnd}
 />
 
-<main
+<div
   class="site-frame"
   dir={config.rtl ? 'rtl' : 'ltr'}
   inert={Boolean(lightbox)}
-  style:--page-bg={config.colors.background}
-  style:--text={config.colors.text}
-  style:--secondary={config.colors.secondary}
-  style:--accent={config.colors.link}
 >
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <aside class={['site-sidebar', { 'menu-open': menuOpen }]} aria-label="Site navigation">
     <div class="site-sidebar-header">
       <a class="site-pin" href={localHref('/')} aria-label={`${config.title} home`}>{config.logoEmoji}</a>
@@ -179,7 +191,7 @@
         aria-controls="site-navigation"
         onclick={() => menuOpen = !menuOpen}
       >
-        <span>—</span><span>—</span><span>—</span>
+        {#if menuOpen}<span aria-hidden="true" class="menu-close-glyph">×</span>{:else}<span aria-hidden="true">—</span><span aria-hidden="true">—</span><span aria-hidden="true">—</span>{/if}
       </button>
     </div>
 
@@ -193,6 +205,8 @@
               rel={item.external ? 'noreferrer' : undefined}
               class={{ selected: isSelected(item.href) }}
               aria-current={isSelected(item.href) ? 'page' : undefined}
+              title={item.href === '/search/' ? 'Search (/ or ⌘K)' : undefined}
+              onclick={() => { menuOpen = false; }}
             >
               <span aria-hidden="true">{item.icon}</span><span>{item.label}</span>
             </a>
@@ -202,10 +216,10 @@
     </nav>
   </aside>
 
-  <section class="site-content">
-    {#if data.headerNavigation.length}
+  <main id="main-content" class="site-content">
+    {#if headerNavItems.length}
       <nav class="site-header-navigation" aria-label="Header navigation">
-        {#each data.headerNavigation as item}
+        {#each headerNavItems as item}
           <a
             href={localHref(item.href)}
             target={item.external ? '_blank' : undefined}
@@ -217,19 +231,19 @@
       </nav>
     {/if}
     {@render children()}
-  </section>
+  </main>
 
-  {#if data.showFooter}
+  {#if showFooter}
     <footer class="site-footer">
       <small>
         <a class="site-footer-author" href={localHref('/settings/')}>{config.author}</a>
         © 2026{currentYear > 2026 ? `–${currentYear}` : ''}
       </small>
       <nav aria-label="Utility navigation">
-        {#each data.footerEntries as item}
+        {#each footerEntries as item}
           <a href={localHref(item.route)}>{item.title}</a>
         {/each}
-        {#each data.footerLinks as item}
+        {#each footerLinks as item}
           <a
             href={localHref(item.href)}
             target={item.external && item.href.startsWith('http') ? '_blank' : undefined}
@@ -240,7 +254,7 @@
       <small>Published from Apple Notes with Memoire.</small>
     </footer>
   {/if}
-</main>
+</div>
 
 {#if lightbox && currentLightboxImage}
   <div

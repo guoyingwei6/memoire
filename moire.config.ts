@@ -21,6 +21,7 @@ export type SiteSettings = {
     description: string;
     domain: string;
     logoEmoji: string;
+    lang?: string;
     rtl: boolean;
   };
   social: {
@@ -78,6 +79,36 @@ const booleanAt = (object: JsonObject, key: string, path: string): boolean => {
   const value = object[key];
   if (typeof value !== 'boolean') return invalid(`${path}.${key}`, 'must be true or false');
   return value;
+};
+
+const optionalLangAt = (object: JsonObject, key: string, path: string): string => {
+  const value = object[key];
+  if (value === undefined) return 'en';
+  if (typeof value !== 'string') return invalid(`${path}.${key}`, 'must be a string');
+  const trimmed = value.trim();
+  if (!trimmed) return 'en';
+  if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(trimmed)) {
+    return invalid(`${path}.${key}`, 'must be a valid BCP 47 language tag');
+  }
+  return trimmed;
+};
+
+const colorSchemeFromBackground = (hex: string): 'light' | 'dark' => {
+  const raw = hex.slice(1);
+  const expanded = raw.length === 3 || raw.length === 4
+    ? [...raw].map((char) => char + char).join('')
+    : raw;
+  const alpha = expanded.length === 8 ? Number.parseInt(expanded.slice(6, 8), 16) / 255 : 1;
+  if (alpha < 0.85) return 'light';
+  const linear = (channel: number) => {
+    const normalized = channel / 255;
+    return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+  };
+  const r = Number.parseInt(expanded.slice(0, 2), 16);
+  const g = Number.parseInt(expanded.slice(2, 4), 16);
+  const b = Number.parseInt(expanded.slice(4, 6), 16);
+  const luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  return luminance < 0.35 ? 'dark' : 'light';
 };
 
 const normalizeHttpsUrl = (value: string, path: string): string => {
@@ -191,6 +222,7 @@ const validateSettings = (value: unknown): SiteSettings => {
       description: requiredStringAt(site, 'description', 'site'),
       domain: normalizeSiteUrl(requiredStringAt(site, 'domain', 'site')),
       logoEmoji: requiredStringAt(site, 'logoEmoji', 'site'),
+      lang: optionalLangAt(site, 'lang', 'site'),
       rtl: booleanAt(site, 'rtl', 'site')
     },
     social: {
@@ -303,6 +335,8 @@ export const config = {
   url: siteUrl,
   domain: siteUrl,
   logoEmoji: settings.site.logoEmoji,
+  lang: settings.site.lang ?? 'en',
+  colorScheme: colorSchemeFromBackground(settings.colors.background),
   rtl: settings.site.rtl,
   social: settings.social,
   colors: settings.colors,

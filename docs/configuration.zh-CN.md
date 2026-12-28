@@ -41,14 +41,14 @@ Home、Tags、Archive、Search、QR 以及 XML/文本端点都是自动生成的
 
 ## 站点设置
 
-使用 `/settings/` 修改站点级设置。该表单会把 `site.config.json` 写入 `main` 分支，随后 Cloudflare Pages 会重新部署网站。
+点击页脚中的**作者名**（蒙田风格的隐蔽入口）即可进入 `/settings/` 修改站点级设置。该表单会把 `site.config.json` 写入 `main` 分支，随后 Cloudflare Pages 会重新部署网站。
 
 可编辑的站点设置包括：
 
-- 标题、作者、描述、域名、Logo emoji 和从右到左文字；
+- 标题、作者、描述、域名（`site.domain`）、可选语言（`site.lang`，BCP 47 标签，默认 `en`，例如 `zh-CN`）、Logo emoji 和从右到左文字；
 - Twitter、Instagram、GitHub、YouTube、Mastodon 和公开邮箱；
 - 背景色、文字颜色、次要文字颜色和链接颜色（内置五套预设、一键恢复默认、取色器与 Hex 双控件及实时预览）；
-- QR、Tags、Archive、文件夹名称、上一篇/下一篇、页脚和元数据显示开关。
+- 使用正向语义标签的 QR、Tags、Archive、文件夹名称、上一篇/下一篇、页脚和元数据显示开关（例如 `Show QR code link`、`Show tags link`、`Show archive link`）。
 
 这些设置特意不从 Apple Notes 根 `index` 笔记中读取。这样可以避免以后 Notes 同步覆盖通过网页保存的设置。
 
@@ -87,6 +87,7 @@ Home、Tags、Archive、Search、QR 以及 XML/文本端点都是自动生成的
 
 - **日期与归档（`Asia/Shanghai`）**：`src/lib/date.js` 会让纯日期 `YYYY-MM-DD` 保持原日历日（UTC），将不带时区的日期时间默认按 `+08:00` 解析，并统一以 `Asia/Shanghai` 格式化完整时间戳和计算 `YYYY-MM` 归档分组。
 - **Canonical、RSS 与 Sitemap URL**：`src/lib/feed-policy.js` 中的 `absoluteFeedUrl` 会对路径执行 RFC-3986 百分号编码并保留项目子路径，保证含中文等 CJK slug 的 canonical 链接、RSS 条目和 Sitemap 地址一致可用。
+- **按需搜索索引**：`/search/` 输出 `<meta name="robots" content="noindex" />` 且不包含在 `sitemap.xml` 中，页面按需拉取预渲染的静态 `/search.json`，避免把全部条目直接内嵌到搜索页 HTML。
 
 ## 链接预览（白名单规则）
 
@@ -97,7 +98,7 @@ Home、Tags、Archive、Search、QR 以及 XML/文本端点都是自动生成的
 
 ## 草稿
 
-在 Apple Note 标题前添加 `_`，即可阻止它进入公开快照。`Memoire-Sync` 会同时跳过以 `_` 开头的笔记标题和文件夹；可选的 macOS 导出器会在写入 `notes-export/public-notes.json` 之前跳过 `_` 前缀笔记。因此远程构建不会为其创建页面、媒体、Tags/Archive 条目、订阅条目或 Sitemap 条目。
+在 Apple Note 标题前添加 `_`，即可阻止它进入公开快照。`Memoire-Sync` 会同时跳过以 `_` 开头的笔记标题和文件夹；可选的 macOS 导出器（`scripts/notes/export-macos-notes.mjs`）同样会在写入 `notes-export/public-notes.json` 之前跳过 `_` 前缀笔记标题和 `_` 前缀子文件夹（除非显式包含草稿）。因此远程构建不会为其创建页面、媒体、Tags/Archive 条目、订阅条目或 Sitemap 条目。
 
 这是一条发布规则，并不是对曾经发布过的内容实施访问控制。如果某篇笔记或附件已经存在于 Git 历史中，后续快照将其移除并不会抹除这段历史。
 
@@ -112,11 +113,17 @@ Home、Tags、Archive、Search、QR 以及 XML/文本端点都是自动生成的
 
 修改 `/settings/` 中的站点域名会更新规范 URL、订阅、Sitemap 和 QR 输出。它不会自行配置 DNS、GitHub Pages 或 Cloudflare 自定义域名绑定。
 
-## 笔记密码保护
+## 单篇笔记密码锁
 
-> **安全提醒：** `notes-export/public-notes.json` 会以**明文**保存笔记原始 `body` 与 `markdown`（包括写入笔记 `name | value` 表格中的 `password` 值）。请务必将仓库保持为**私有**；只有构建生成的静态 HTML 产物会在构建期使用 AES-256-GCM 加密。改用 `locked: yes` 配合环境变量 `MOIRE_NOTES_PASSWORD` 可避免在快照里写入统一密码，但私有快照中的笔记正文仍为明文。
+> **轻量趣味/防误看开关（非高强度加密）：** 单篇笔记密码锁仅适合作为个人博客的轻量趣味/防误看门禁（例如给日常照片设一个简单口令避免随意翻阅），**不是**高保障机密保护机制，也不能保证抵御暴力破解或离线猜测。请不要将高敏感隐私信息、凭据或机密写入同步到 GitHub 的备忘录。
 
-在单篇笔记中加一个 `name | value` 配置表，设置 `password` 字段，即可为该笔记启用密码锁定：
+### 三条技术边界
+
+1. **必须使用私有仓库：** `notes-export/public-notes.json` 会以**明文**保存笔记原始 `body` 与 `markdown`（包括写入笔记 `name | value` 表格中的 `password` 值）并进入 Git 历史，请务必将仓库设为 **Private（私有）**。`Memoire-Sync` 会调用 `GET /repos/{owner}/{repo}` 校验仓库可见性，GitHub Actions（`MEMOIRE_REPO_PRIVATE`）也会在**公开仓库**中拦截含密码/锁定设置的笔记。改用 `locked: yes` 配合 `MOIRE_NOTES_PASSWORD` 可避免在快照里写入统一密码，但私有快照中的笔记正文仍为明文。
+2. **必须使用原生 `name | value` 表格（失败关闭）：** 请将锁定键（`password`、`密码`、`locked`、`锁定`、`private`）放在带 `name | value` 表头行（Markdown 管道表还需分隔行）的原生 2 列表格中，并填写非空密码。缺少表头行、锁定行列数不匹配或密码为空时，同步与构建都会**失败关闭并中止**，而不会以明文渲染。密码单元格会原样保留 `**`、`__`、`` ` ``、`[...](...)` 等特殊 Markdown 字符。
+3. **AES-256-GCM 加密范围：** 构建期 **AES-256-GCM**（PBKDF2 密钥派生）仅加密文章 HTML 正文。锁定笔记会清空 `tags` 与自定义 `properties`，从 `/tags/`、`/archive/`、`/search.json`、RSS 订阅和 `sitemap.xml` 中排除，并在栏目列表标题旁显示 `🔒` 标识与锁定提示；底部元数据与上一篇/下一篇导航在解锁前保持隐藏。**独立静态图片与附件 URL 没有服务端访问控制。**
+
+在单篇普通笔记中添加原生 `name | value` 配置表并设置 `password` 字段，即可启用密码锁：
 
 ```markdown
 | name | value |
@@ -126,10 +133,10 @@ Home、Tags、Archive、Search、QR 以及 XML/文本端点都是自动生成的
 
 也接受中文字段名 `密码`。被锁定的笔记将：
 
-- 在构建时将正文 HTML 用 **AES-256-GCM**（PBKDF2 密钥派生）加密，密文存入页面
-- 显示锁定提示和密码输入框，读者在浏览器端输入正确密码后解密并渲染内容
-- 仍然出现在章节列表中（标题可见、摘要显示为锁定提示），但**不**进入搜索索引、RSS 订阅和站点地图
-- 原文和密码值不会以明文形式出现在任何构建产物里
+- 在构建时将文章 HTML 正文用 **AES-256-GCM**（PBKDF2 密钥派生）加密，文章 HTML 中仅存入密文
+- 显示锁定提示和密码输入框，读者在浏览器端输入正确密码后解密并渲染正文
+- 在栏目列表中保留显示并带 `🔒` 标识（标题与锁定提示摘要），同时清空 `tags` 与自定义 `properties`，不进入 `/tags/`、`/archive/`、`/search.json`、RSS 订阅和 `sitemap.xml`
+- 文章 HTML 中不包含正文原文和密码值（但独立静态图片和附件文件仍可直接通过 URL 访问，无服务端访问控制）
 
 如果想用统一密码而不是在每篇笔记里写密码，可以在 Apple Notes 中添加：
 
@@ -139,7 +146,7 @@ Home、Tags、Archive、Search、QR 以及 XML/文本端点都是自动生成的
 | locked | yes |
 ```
 
-并在 Cloudflare Pages 的环境变量中设置 `MOIRE_NOTES_PASSWORD=你的统一密码`（本地构建则在 `pnpm build` 前 `export MOIRE_NOTES_PASSWORD=...`）。
+并在 Cloudflare Pages 的环境变量中设置 `MOIRE_NOTES_PASSWORD=你的统一密码`（本地构建则在 `pnpm build` 前 `export MOIRE_NOTES_PASSWORD=...`）。使用共享 `locked: yes` 笔记的私有仓库还应将 `MOIRE_NOTES_PASSWORD` 添加到 GitHub 仓库的 Actions Secrets，以便 `.github/workflows/verify.yml` 在 CI 中正常通过。
 
 ## 自适应配色与交互强调色
 

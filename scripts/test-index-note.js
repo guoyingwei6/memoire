@@ -155,9 +155,90 @@ assert.throws(() => parseNoteConfiguration(`| name | value |
 | custom field | Kept |
 `), /duplicate title rows/);
 
-const fenced = parseNoteConfiguration('```md\n| name | value |\n| --- | --- |\n| title | Code sample |\n```');
+const fenced = parseNoteConfiguration('```md\n| name | value |\n| --- | --- |\n| title | Code sample |\n```\n\n```\n| password | literal |\n```');
 assert.deepEqual(fenced.properties, {});
 assert.match(fenced.cleanedMarkdown, /Code sample/);
+
+assert.throws(() => parseNoteConfiguration(`| key | value |
+| --- | --- |
+| password | s3cret |
+`), /line 3.*name \| value/);
+
+assert.throws(() => parseNoteConfiguration(`| password | s3cret |
+| title | Missing header |
+`), /line 1.*name \| value/);
+
+assert.throws(() => parseNoteConfiguration(`| name | value |
+| -- | --- |
+| locked | yes |
+`), /line 3.*name \| value/);
+
+assert.throws(() => parseNoteConfiguration('| 密码 | 1234 |'), /line 1.*name \| value/);
+
+assert.throws(() => parseNoteConfiguration(`| name | value | note |
+| --- | --- | --- |
+| locked | yes |
+`), /line 3.*2 cells; expected 3/);
+
+const singleColumn = parseNoteConfiguration(`| Item |
+| --- |
+| A |
+`);
+assert.deepEqual(singleColumn.properties, {});
+assert.match(singleColumn.cleanedMarkdown, /\| Item \|/);
+
+assert.throws(() => parseNoteConfiguration(`| value | name |
+| --- | --- |
+| example | password | extra |
+`), /line 3.*password.*3 cells; expected 2/);
+
+assert.throws(() => parseNoteConfiguration(`| value | name |
+| -- | --- |
+| example | password |
+`), /line 3.*password.*name \| value/);
+
+assert.throws(() => parseNoteConfiguration(`| value | name |
+---
+| example | password |
+`), /line 3.*password.*name \| value/);
+
+assert.throws(() => parseNoteConfiguration(`| value | name |
+| --- |
+| example | password |
+`), /line 3.*password.*name \| value/);
+
+assert.throws(() => parseNoteConfiguration(`| value | name |
+| --- | --- |
+| foo | x | extra |
+| example | password |
+`), /line 4.*password.*name \| value/);
+
+assert.throws(() => parseNoteConfiguration(`| name | value |
+| --- | --- |
+| locked | maybe |
+`), /line 3.*"locked" value must be yes\/no or true\/false/);
+
+const nestedParenLock = parseNoteConfiguration(`| name | value |
+| --- | --- |
+| [password](https://example.org/a(b)c) | example |
+`);
+assert.equal(nestedParenLock.properties.password, 'example');
+
+const nestedParenMarker = parseNoteConfiguration(`| name | value |
+| --- | --- |
+| locked | [yes](https://example.org/a(b)c) |
+`);
+assert.equal(nestedParenMarker.properties.locked, 'yes');
+
+assert.throws(() => parseNoteConfiguration(`| name | value |
+| --- | --- |
+| password |   |
+`), /empty password value on line 3/);
+
+assert.throws(() => parseNoteConfiguration(`| name | value |
+| --- | --- |
+| 密码 | <br> |
+`), /empty 密码 value on line 3/);
 
 assert.equal(parseBooleanProperty('YES'), true);
 assert.equal(parseBooleanProperty('off'), false);

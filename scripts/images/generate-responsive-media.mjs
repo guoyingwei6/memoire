@@ -68,7 +68,7 @@ for (const entry of readdirSync(mediaDir, { withFileTypes: true })) {
   const isReferenced = referencedImages.has(input);
   const sourceStat = statSync(input);
   const metaCachePath = join(cacheDir, `${stem}.meta.json`);
-  const cachedMeta = readCachedMeta(metaCachePath, sourceStat);
+  const cachedMeta = readCachedMeta(metaCachePath, sourceStat, stem);
   const cacheValid = Boolean(cachedMeta && canFulfillFromCache(stem, cachedMeta.candidateWidths));
 
   if (cacheValid && cachedMeta) {
@@ -103,7 +103,7 @@ for (const entry of readdirSync(mediaDir, { withFileTypes: true })) {
     if (extension === '.heic' || extension === '.heif') {
       resizeInput = await heicToJpegBuffer(input);
     }
-    metadata = await sharp(resizeInput, { unlimited: true }).metadata();
+    metadata = await sharp(resizeInput).metadata();
   } catch (error) {
     const item = { file, reason: error instanceof Error ? error.message : 'metadata error' };
     (isReferenced ? report.failed : report.skipped).push(item);
@@ -149,7 +149,7 @@ for (const entry of readdirSync(mediaDir, { withFileTypes: true })) {
         produced = true;
         continue;
       }
-      await sharp(resizeInput, { unlimited: true })
+      await sharp(resizeInput)
         .rotate()
         .resize({ width, withoutEnlargement: true })
         .webp({ quality: 82, effort: 4 })
@@ -202,15 +202,16 @@ function isNonEmptyFile(filePath) {
   }
 }
 
-function readCachedMeta(metaPath, sourceStat) {
+function readCachedMeta(metaPath, sourceStat, stem) {
   if (!isNonEmptyFile(metaPath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(metaPath, 'utf8'));
+    const isContentAddressed = /^[0-9a-f]{32}$/i.test(String(stem || ''));
     if (
       parsed
       && parsed.version === CACHE_VERSION
       && parsed.sourceSize === sourceStat.size
-      && parsed.sourceMtimeMs === sourceStat.mtimeMs
+      && (isContentAddressed || parsed.sourceMtimeMs === sourceStat.mtimeMs)
       && Number.isFinite(parsed.width) && parsed.width > 0
       && Number.isFinite(parsed.height) && parsed.height > 0
       && Array.isArray(parsed.candidateWidths) && parsed.candidateWidths.length > 0

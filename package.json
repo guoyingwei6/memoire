@@ -33,7 +33,9 @@
 		"test:build": "node scripts/test-build-output.js",
 		"prepare": "svelte-kit sync",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"verify": "pnpm test && pnpm check && pnpm run build && pnpm test:build",
+		"check:only": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"build:only": "vite build",
+		"verify": "pnpm run notes:prepare && pnpm test && pnpm run check:only && pnpm run build:only && pnpm test:build",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
 	},
 	"devDependencies": {
@@ -51,5 +53,12 @@
 	"dependencies": {
 		"marked": "^17.0.6",
 		"qrcode": "^1.5.4"
+	},
+	"pnpm": {
+		"onlyBuiltDependencies": [
+			"@parcel/watcher",
+			"esbuild",
+			"sharp"
+		]
 	}
 }

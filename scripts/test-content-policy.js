@@ -19,8 +19,9 @@ assert.equal(publicRouteSegment('_quiet-note', '/content/blog/_quiet-note.md'), 
 assert.throws(() => publicRouteSegment('_', '/content/blog/_.md'), /must contain text/);
 assert.equal(customSlugSegment('stable-note', '/content/blog/note.md'), 'stable-note');
 assert.equal(customSlugSegment('中文笔记', '/content/blog/note.md'), '中文笔记');
+assert.equal(customSlugSegment('v1.2', '/content/blog/note.md'), 'v1.2');
 assert.throws(() => customSlugSegment('', '/content/blog/note.md'), /must not be empty/);
-for (const unsafeSlug of ['.', '..', 'nested/path', 'query?value', 'fragment#part', 'encoded%2Fpath', 'back\\slash', 'space slug', 'colon:value']) {
+for (const unsafeSlug of ['.', '..', '.hidden', 'nested/path', 'query?value', 'fragment#part', 'encoded%2Fpath', 'back\\slash', 'space slug', 'colon:value']) {
   assert.throws(() => customSlugSegment(unsafeSlug, '/content/blog/note.md'), /Invalid slug/);
 }
 assert.deepEqual(routeFromContentSource('/content/blog/ordinary-note.md'), {

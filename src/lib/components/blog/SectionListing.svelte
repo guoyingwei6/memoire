@@ -22,18 +22,18 @@
 {#if entries.length}
   {#if layout === 'feed'}
     <div class="section-list feed">
-      {#each entries as entry}
+      {#each entries as entry, index}
         <article class="section-list-item section-feed-item">
           <header class="section-list-heading">
             <h2>
               <a href={href(entry.route)}>
-                {#if entry.options.pinned}<span class="pin" aria-label="Pinned">📌</span>{/if}{entry.title}
+                {#if entry.options.pinned}<span class="pin" aria-label="Pinned">📌</span>{/if}{#if entry.locked}<span class="pin" aria-label="Password protected">🔒</span>{/if}{entry.title}
               </a>
             </h2>
             {#if entry.created}<time datetime={entry.created}>{displayDate(entry.created)}</time>{/if}
           </header>
           {#if entry.html}
-            <div class="markdown-content section-feed-content">{@html entry.html}</div>
+            <div class="markdown-content section-feed-content">{@html index === 0 ? entry.html : entry.html.replace(/\bloading="eager"/g, 'loading="lazy"')}</div>
           {/if}
           {#if previewProps.length}
             <dl class="preview-properties">
@@ -62,7 +62,7 @@
             <tr>
               <td>
                 <a href={href(entry.route)}>
-                  {#if entry.options.pinned}<span class="pin" aria-label="Pinned">📌</span>{/if}{entry.title}
+                  {#if entry.options.pinned}<span class="pin" aria-label="Pinned">📌</span>{/if}{#if entry.locked}<span class="pin" aria-label="Password protected">🔒</span>{/if}{entry.title}
                 </a>
               </td>
               <td>{entry.created ? displayDate(entry.created) : '—'}</td>
@@ -76,7 +76,7 @@
     <div
       class={['section-list', { timeline: layout === 'timeline', grid: layout === 'grid' }]}
     >
-      {#each entries as entry}
+      {#each entries as entry, index}
         <a class={['section-list-item', { 'has-cover': layout === 'grid' && Boolean(entry.coverImage) }]} href={href(entry.route)}>
           {#if layout === 'grid' && entry.coverImage}
             <div class="section-grid-cover">
@@ -87,13 +87,13 @@
                 alt={entry.coverImage.alt}
                 width={entry.coverImage.width}
                 height={entry.coverImage.height}
-                loading="lazy"
+                loading={index === 0 ? 'eager' : 'lazy'}
                 decoding="async"
               />
             </div>
           {/if}
           <div class="section-list-heading">
-            <span>{#if entry.options.pinned}<span class="pin" aria-label="Pinned">📌</span>{/if}{entry.title}</span>
+            <span>{#if entry.options.pinned}<span class="pin" aria-label="Pinned">📌</span>{/if}{#if entry.locked}<span class="pin" aria-label="Password protected">🔒</span>{/if}{entry.title}</span>
             {#if entry.created || (layout === 'grid' && (entry.imageCount ?? 0) > 0)}
               <span class="section-list-meta">
                 {#if entry.created}<time datetime={entry.created}>{displayDate(entry.created)}</time>{/if}

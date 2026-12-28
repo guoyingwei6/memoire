@@ -125,6 +125,34 @@ if @tokenBareLen == 0 {
 }
 @auth = "Bearer {@tokenBare}"
 
+@repoMetaRaw = downloadURL("{@repoApi}", {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+})
+@repoMetaDict = getDictionary(@repoMetaRaw)
+@repoFullName = "{@repoMetaDict['full_name']}"
+@repoFullNameLen = count(@repoFullName, "Characters")
+if @repoFullNameLen == 0 {
+    @repoMetaErrMsg = "{@repoMetaDict['message']}"
+    @isRepoNotFound = matchText('not found', @repoMetaErrMsg, false)
+    if @isRepoNotFound {
+        alert("Cannot access repository {@owner}/{@repo} (Not Found). Ensure your Fine-grained PAT has Contents: Read and write permission for this repository.", "Memoire: Sync")
+    } else {
+        alert("Failed to read repository metadata ({@owner}/{@repo}): {@repoMetaErrMsg}", "Memoire: Sync")
+    }
+    stop()
+}
+@repoPrivateRaw = "{@repoMetaDict['private']}"
+@repoPrivateLower = lowercase(@repoPrivateRaw)
+@isRepoPrivate = "0"
+if @repoPrivateLower == "true" {
+    @isRepoPrivate = "1"
+}
+if @repoPrivateRaw == "1" {
+    @isRepoPrivate = "1"
+}
+
 @refRaw = downloadURL("{@repoApi}/git/ref/heads/{@branch}", {
     "Authorization": "{@auth}",
     "Accept": "application/vnd.github+json",
@@ -274,7 +302,7 @@ comment('MOIRE_PATCH_NOTE_PROP:rootMarkdownBody')
 @rootIndexMetaB64 = base64Encode(@rootIndexMetaLine, "None")
 @allNotesMetaB64 = base64Encode(@allNotesMetaLines, "None")
 
-@planPayload = "{@lb}{@dq}mode{@dq}:{@dq}plan_sections{@dq},{@dq}rootFolderNameB64{@dq}:{@dq}{@rootFolderNameB64}{@dq},{@dq}rootIndexMetaB64{@dq}:{@dq}{@rootIndexMetaB64}{@dq},{@dq}rootIndexHtmlB64{@dq}:{@dq}{@rootIndexHtmlB64}{@dq},{@dq}allNotesMetaB64{@dq}:{@dq}{@allNotesMetaB64}{@dq},{@dq}treeIndexB64{@dq}:{@dq}{@treeIndexB64}{@dq},{@dq}publicNotesSha{@dq}:{@dq}{@publicNotesSha}{@dq},{@dq}noteRoutesSha{@dq}:{@dq}{@noteRoutesSha}{@dq},{@dq}publicNotesRespB64{@dq}:{@dq}{@publicNotesRespB64}{@dq},{@dq}noteRoutesRespB64{@dq}:{@dq}{@noteRoutesRespB64}{@dq}{@rb}"
+@planPayload = "{@lb}{@dq}mode{@dq}:{@dq}plan_sections{@dq},{@dq}repoPrivate{@dq}:{@dq}{@isRepoPrivate}{@dq},{@dq}rootFolderNameB64{@dq}:{@dq}{@rootFolderNameB64}{@dq},{@dq}rootIndexMetaB64{@dq}:{@dq}{@rootIndexMetaB64}{@dq},{@dq}rootIndexHtmlB64{@dq}:{@dq}{@rootIndexHtmlB64}{@dq},{@dq}allNotesMetaB64{@dq}:{@dq}{@allNotesMetaB64}{@dq},{@dq}treeIndexB64{@dq}:{@dq}{@treeIndexB64}{@dq},{@dq}publicNotesSha{@dq}:{@dq}{@publicNotesSha}{@dq},{@dq}noteRoutesSha{@dq}:{@dq}{@noteRoutesSha}{@dq},{@dq}publicNotesRespB64{@dq}:{@dq}{@publicNotesRespB64}{@dq},{@dq}noteRoutesRespB64{@dq}:{@dq}{@noteRoutesRespB64}{@dq}{@rb}"
 @planPayloadB64 = base64Encode(@planPayload, "None")
 @planHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@planPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__SNAPSHOT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
 @planHtmlB64 = base64Encode(@planHtml, "None")
@@ -354,6 +382,14 @@ for todo in @todoNotes {
         stop()
     }
 
+    @hasLockFlag = "{@procRes['hasLockFlag']}"
+    if @hasLockFlag == "1" {
+        if @isRepoPrivate != "1" {
+            alert("Repository {@owner}/{@repo} is Public, but note ({@slotKey}) uses password/lock settings. Notes snapshots store plaintext in Git history — make your GitHub repository Private before syncing locked notes.", "Memoire: Sync")
+            stop()
+        }
+    }
+
     @cleanHtmlB64 = "{@procRes['cleanHtmlB64']}"
     @markdownB64 = "{@procRes['markdownB64']}"
     @mdImgCountText = "{@procRes['imgCount']}"
@@ -385,7 +421,7 @@ for todo in @todoNotes {
         @szBytes = number(@szBytesText)
 
         @isImgExt = matchText('^(jpe?g|png|heic|heif|gif|webp|avif|tiff?|bmp)$', @extLower, false)
-        @isKnownFileExt = matchText('^(pdf|m4a|mp3|aac|wav|ogg|oga|mp4|m4v|mov|webm|zip|csv|txt|doc|docx|xls|xlsx|ppt|pptx|key|numbers|pages|bin|svg)$', @extLower, false)
+        @isKnownFileExt = matchText('^(pdf|m4a|mp3|aac|wav|ogg|oga|mp4|m4v|mov|webm|zip|csv|txt|doc|docx|xls|xlsx|ppt|pptx|key|numbers|pages|bin)$', @extLower, false)
 
         @routeAs = "file"
         @srcImg = att
@@ -410,6 +446,10 @@ for todo in @todoNotes {
             @processedImg = @srcImg
             @fileExt = "jpg"
             if @srcImgExt == "gif" {
+                if @szBytes > 15728640 {
+                    alert("GIF exceeds the 15 MB limit ({@rawTitle}, {@szBytes} bytes). Optimize the GIF or use an external link.", "Memoire: Sync")
+                    stop()
+                }
                 @fileExt = "gif"
             } else {
                 @imgWText = getImageDetail(@srcImg, 'Width')
@@ -555,7 +595,7 @@ for todo in @todoNotes {
 @botNameB64 = base64Encode(@botName, "None")
 @botEmailB64 = base64Encode(@botEmail, "None")
 
-@buildPayload = "{@lb}{@dq}mode{@dq}:{@dq}build_commit{@dq},{@dq}baseTreeSha{@dq}:{@dq}{@baseTreeSha}{@dq},{@dq}headCommitSha{@dq}:{@dq}{@headCommitSha}{@dq},{@dq}botNameB64{@dq}:{@dq}{@botNameB64}{@dq},{@dq}botEmailB64{@dq}:{@dq}{@botEmailB64}{@dq},{@dq}stateB64{@dq}:{@dq}{@stateB64}{@dq},{@dq}publicNotesRespB64{@dq}:{@dq}{@publicNotesRespB64}{@dq},{@dq}processedB64{@dq}:{@dq}{@processedB64}{@dq},{@dq}uploadedMediaB64{@dq}:{@dq}{@uploadedMediaB64}{@dq}{@rb}"
+@buildPayload = "{@lb}{@dq}mode{@dq}:{@dq}build_commit{@dq},{@dq}repoPrivate{@dq}:{@dq}{@isRepoPrivate}{@dq},{@dq}baseTreeSha{@dq}:{@dq}{@baseTreeSha}{@dq},{@dq}headCommitSha{@dq}:{@dq}{@headCommitSha}{@dq},{@dq}botNameB64{@dq}:{@dq}{@botNameB64}{@dq},{@dq}botEmailB64{@dq}:{@dq}{@botEmailB64}{@dq},{@dq}stateB64{@dq}:{@dq}{@stateB64}{@dq},{@dq}publicNotesRespB64{@dq}:{@dq}{@publicNotesRespB64}{@dq},{@dq}processedB64{@dq}:{@dq}{@processedB64}{@dq},{@dq}uploadedMediaB64{@dq}:{@dq}{@uploadedMediaB64}{@dq}{@rb}"
 @buildPayloadB64 = base64Encode(@buildPayload, "None")
 @buildHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@buildPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__SNAPSHOT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
 @buildHtmlB64 = base64Encode(@buildHtml, "None")

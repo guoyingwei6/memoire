@@ -32,7 +32,7 @@ export const load: PageServerLoad = async ({ params }) => {
   }
 
   return {
-    record,
+    record: { ...record, sourcePath: null },
     entries: record.kind === 'section' && record.options.showChildren
       ? getSectionEntries(record.route, record.options.layout)
       : [],

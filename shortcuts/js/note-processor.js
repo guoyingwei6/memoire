@@ -1940,6 +1940,276 @@
     };
   }
 
+  var LOCK_KEYS = {
+    password: true,
+    '密码': true,
+    locked: true,
+    '锁定': true,
+    private: true
+  };
+  var TRUTHY_LOCK_RE = /^(yes|true|1|on)$/i;
+  var FALSY_LOCK_RE = /^(no|false|0|off)$/i;
+  var BARE_DELIM_RE = /^\s*:?-{3,}:?\s*$/;
+
+  function invalidLockError(noteLabel) {
+    return new Error('Invalid password/lock table in note "' + String(noteLabel || '') + '": include a "name | value" header row and a non-empty password.');
+  }
+
+  function normalizeHeaderKey(value) {
+    return String(value || '').trim().toLowerCase().replace(/[^a-z]/g, '');
+  }
+
+  function normalizeLockKey(value) {
+    return String(value || '').trim().toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  }
+
+  function stripTags(value) {
+    return String(value || '').replace(/<[^>]+>/g, '');
+  }
+
+  function decodeBasicEntities(value) {
+    return String(value || '')
+      .replace(/&nbsp;?/gi, ' ')
+      .replace(/&amp;?/gi, '&')
+      .replace(/&lt;?/gi, '<')
+      .replace(/&gt;?/gi, '>')
+      .replace(/&quot;?/gi, '"')
+      .replace(/&#39;?|&apos;?/gi, "'")
+      .replace(/&#(\d+);/g, function (_, code) {
+        return String.fromCodePoint(Number(code));
+      })
+      .replace(/&#x([\da-f]+);/gi, function (_, code) {
+        return String.fromCodePoint(parseInt(code, 16));
+      });
+  }
+
+  function rawCellText(value) {
+    return decodeBasicEntities(stripTags(String(value || ''))).trim();
+  }
+
+  function plainCell(value) {
+    return decodeBasicEntities(
+      String(value || '')
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/<[^>]+>/g, '')
+    )
+      .replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
+      .trim()
+      .replace(/^(?:\*\*|__|`)(.*)(?:\*\*|__|`)$/, '$1')
+      .replace(/^[*_`]+|[*_`]+$/g, '')
+      .trim();
+  }
+
+  function rowHasLockKey(cells) {
+    for (var i = 0; i < cells.length; i += 1) {
+      if (LOCK_KEYS[normalizeLockKey(plainCell(cells[i]))]) return true;
+    }
+    return false;
+  }
+
+  function splitPipeRow(line) {
+    var trimmed = String(line || '').trim().replace(/^\|/, '').replace(/\|$/, '');
+    var out = [];
+    var cur = '';
+    for (var i = 0; i < trimmed.length; i += 1) {
+      var ch = trimmed.charAt(i);
+      if (ch === '\\' && i + 1 < trimmed.length && trimmed.charAt(i + 1) === '|') {
+        cur += '|';
+        i += 1;
+      } else if (ch === '|') {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  }
+
+  function isBareDelimiterLine(line) {
+    return BARE_DELIM_RE.test(String(line || ''));
+  }
+
+  function isPipeOrBareDelimLine(line) {
+    return String(line || '').indexOf('|') !== -1 || isBareDelimiterLine(line);
+  }
+
+  function isPipeDelimiterCells(cells) {
+    return cells.length > 0 && cells.every(function (c) {
+      return /^:?-{3,}:?$/.test(c.trim());
+    });
+  }
+
+  function collectHtmlTableRows(tableEl) {
+    var rows = [];
+    var children = getChildList(tableEl);
+    for (var i = 0; i < children.length; i += 1) {
+      var child = children[i];
+      var tag = getTag(child);
+      if (tag === 'TR') {
+        rows.push(child);
+      } else if (tag === 'THEAD' || tag === 'TBODY' || tag === 'TFOOT') {
+        var secKids = getChildList(child);
+        for (var j = 0; j < secKids.length; j += 1) {
+          if (getTag(secKids[j]) === 'TR') rows.push(secKids[j]);
+        }
+      }
+    }
+    return rows;
+  }
+
+  function inspectNoteLockState(doc, markdown, noteLabel) {
+    var hasLock = false;
+    var tables = doc && typeof doc.getElementsByTagName === 'function' ? doc.getElementsByTagName('table') : [];
+    for (var t = 0; t < tables.length; t += 1) {
+      var trs = collectHtmlTableRows(tables[t]);
+      var rows = [];
+      for (var i = 0; i < trs.length; i += 1) {
+        var cells = [];
+        var trKids = getChildList(trs[i]);
+        for (var j = 0; j < trKids.length; j += 1) {
+          var tag = getTag(trKids[j]);
+          if (tag === 'TH' || tag === 'TD') {
+            cells.push(String(trKids[j].textContent || '').trim());
+          }
+        }
+        if (cells.length) rows.push(cells);
+      }
+      if (!rows.length) continue;
+      var header = rows[0].map(function (c) { return normalizeHeaderKey(plainCell(c)); });
+      var nameIdx = header.indexOf('name');
+      var valueIdx = header.indexOf('value');
+      if (nameIdx !== -1 && valueIdx !== -1) {
+        for (var r = 1; r < rows.length; r += 1) {
+          if (rows[r].length !== rows[0].length) {
+            for (var rm = r; rm < rows.length; rm += 1) {
+              if (rowHasLockKey(rows[rm])) {
+                throw invalidLockError(noteLabel);
+              }
+            }
+            break;
+          }
+          var nameKey = normalizeLockKey(plainCell(rows[r][nameIdx]));
+          if (LOCK_KEYS[nameKey]) {
+            var val = rows[r][valueIdx].trim();
+            if (nameKey === 'password' || nameKey === '密码') {
+              if (!val) throw invalidLockError(noteLabel);
+              hasLock = true;
+            } else {
+              var boolVal = plainCell(rows[r][valueIdx]);
+              if (TRUTHY_LOCK_RE.test(boolVal)) {
+                hasLock = true;
+              } else if (!FALSY_LOCK_RE.test(boolVal)) {
+                throw invalidLockError(noteLabel);
+              }
+            }
+          }
+        }
+      } else {
+        for (var r2 = 0; r2 < rows.length; r2 += 1) {
+          if (LOCK_KEYS[normalizeLockKey(plainCell(rows[r2][0]))]) {
+            throw invalidLockError(noteLabel);
+          }
+        }
+      }
+    }
+
+    if (typeof markdown === 'string' && markdown.trim()) {
+      var lines = markdown.split(/\r?\n/);
+      var inFence = false;
+      var fenceChar = '';
+      var fenceLen = 0;
+      var li = 0;
+      while (li < lines.length) {
+        var line = lines[li];
+        var fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+        if (fm) {
+          if (!inFence) {
+            inFence = true;
+            fenceChar = fm[1].charAt(0);
+            fenceLen = fm[1].length;
+          } else if (fm[1].charAt(0) === fenceChar && fm[1].length >= fenceLen && fm[2].trim() === '') {
+            inFence = false;
+          }
+          li += 1;
+          continue;
+        }
+        if (!inFence && line.indexOf('|') !== -1 && splitPipeRow(line).length >= 2) {
+          var hdrCells = splitPipeRow(line);
+          var hdrKeys = hdrCells.map(function (c) { return normalizeHeaderKey(plainCell(c)); });
+          var nIdx = hdrKeys.indexOf('name');
+          var vIdx = hdrKeys.indexOf('value');
+          var looksLikeSettings = nIdx !== -1 && vIdx !== -1;
+          var nextLine = li + 1 < lines.length ? lines[li + 1] : '';
+          var hasPipeDelim = nextLine.indexOf('|') !== -1;
+          var delimCells = hasPipeDelim ? splitPipeRow(nextLine) : [];
+          var validDelim = hasPipeDelim && delimCells.length === hdrCells.length && isPipeDelimiterCells(delimCells);
+          if (looksLikeSettings && validDelim) {
+            li += 2;
+            while (li < lines.length && lines[li].indexOf('|') !== -1) {
+              var rowCells = splitPipeRow(lines[li]);
+              if (rowCells.length !== hdrCells.length) {
+                while (li < lines.length && lines[li].indexOf('|') !== -1) {
+                  if (rowHasLockKey(splitPipeRow(lines[li]))) {
+                    throw invalidLockError(noteLabel);
+                  }
+                  li += 1;
+                }
+                break;
+              }
+              var mdNameKey = normalizeLockKey(plainCell(rowCells[nIdx]));
+              if (LOCK_KEYS[mdNameKey]) {
+                var mdVal = rawCellText(rowCells[vIdx]);
+                if (mdNameKey === 'password' || mdNameKey === '密码') {
+                  if (!mdVal) throw invalidLockError(noteLabel);
+                  hasLock = true;
+                } else {
+                  var mdBool = plainCell(rowCells[vIdx]);
+                  if (TRUTHY_LOCK_RE.test(mdBool)) {
+                    hasLock = true;
+                  } else if (!FALSY_LOCK_RE.test(mdBool)) {
+                    throw invalidLockError(noteLabel);
+                  }
+                }
+              }
+              li += 1;
+            }
+          } else if (looksLikeSettings) {
+            li += 1;
+            if (li < lines.length && isBareDelimiterLine(lines[li])) {
+              li += 1;
+            }
+            while (li < lines.length && isPipeOrBareDelimLine(lines[li])) {
+              if (!isBareDelimiterLine(lines[li]) && rowHasLockKey(splitPipeRow(lines[li]))) {
+                throw invalidLockError(noteLabel);
+              }
+              li += 1;
+            }
+          } else {
+            var skipDelim = hasPipeDelim && isPipeDelimiterCells(delimCells);
+            var rowIdx = 0;
+            while (li < lines.length && lines[li].indexOf('|') !== -1) {
+              if (!(skipDelim && rowIdx === 1)) {
+                var otherCells = splitPipeRow(lines[li]);
+                if (LOCK_KEYS[normalizeLockKey(plainCell(otherCells[0]))]) {
+                  throw invalidLockError(noteLabel);
+                }
+              }
+              li += 1;
+              rowIdx += 1;
+            }
+          }
+          continue;
+        }
+        li += 1;
+      }
+    }
+
+    return { hasLock: hasLock };
+  }
+
   try {
     var input = JSON.parse(base64ToUtf8(window.IN));
     var html = base64ToUtf8(input && input.htmlB64);
@@ -1999,9 +2269,12 @@
       throw new Error('Image placeholder mismatch in final Markdown: unique=' + mdCounts.unique + ', total=' + mdCounts.total + ', html=' + sanitized.imgCount);
     }
 
+    var lockState = inspectNoteLockState(doc, finalMarkdown, noteName);
+
     writeOutput({
       ok: true,
       okFlag: '1',
+      hasLockFlag: lockState.hasLock ? '1' : '0',
       cleanHtmlB64: utf8ToBase64(sanitized.cleanHtml),
       markdownB64: utf8ToBase64(finalMarkdown),
       imgCount: sanitized.imgCount,

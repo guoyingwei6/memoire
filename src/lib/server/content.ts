@@ -42,7 +42,7 @@ const markdownModules = import.meta.glob('/content/**/*.md', {
 }) as Record<string, string>;
 
 const assetModules = import.meta.glob([
-  '/content/**/*.{aac,avif,bin,csv,doc,docx,gif,jpeg,jpg,key,m4a,m4v,mov,mp3,mp4,numbers,oga,ogg,pages,pdf,png,ppt,pptx,svg,txt,wav,webm,webp,xls,xlsx,zip}',
+  '/content/**/*.{aac,avif,bin,csv,doc,docx,gif,jpeg,jpg,key,m4a,m4v,mov,mp3,mp4,numbers,oga,ogg,pages,pdf,png,ppt,pptx,txt,wav,webm,webp,xls,xlsx,zip}',
   '!/content/media/*.{avif,heic,heif,jpeg,jpg,png,webp}',
   '!/content/responsive-media/**'
 ], {
@@ -71,6 +71,7 @@ const RESERVED_ROUTES = new Set([
   '/robots.txt/',
   '/rss.xml/',
   '/search/',
+  '/search.json/',
   '/settings/',
   '/sitemap.xml/',
   '/tags/'
@@ -355,10 +356,8 @@ function extractPostMedia(
       alt: (match[3] || match[1] || '').replace(/\\([\\\]"])/g, '$1').trim()
     };
     const ogCandidate = candidates.find((candidate) => candidate.width === 1280) ?? candidates[candidates.length - 1];
-    if (ogCandidate.url.startsWith('/')) {
-      ogImage = `${config.url.replace(/\/$/, '')}${ogCandidate.url}`;
-    } else if (/^https?:\/\//i.test(ogCandidate.url)) {
-      ogImage = ogCandidate.url;
+    if (ogCandidate.url.startsWith('/') || /^https?:\/\//i.test(ogCandidate.url)) {
+      ogImage = new URL(ogCandidate.url, config.url).href;
     }
     break;
   }
@@ -372,10 +371,8 @@ function noteLockState(
   properties: Record<string, string>,
   sourcePath: string
 ): { locked: boolean; password: string | null } {
-  for (const name of LOCK_PROPERTY_NAMES) {
-    const value = properties[name];
-    if (value) return { locked: true, password: value };
-  }
+  let sawTrue = false;
+  let sawFalse = false;
   for (const name of LOCKED_MARKER_NAMES) {
     const value = properties[name];
     if (value === undefined) continue;
@@ -383,8 +380,18 @@ function noteLockState(
     if (enabled === null) {
       throw new Error(`Invalid locked marker in ${sourcePath || 'note'}: ${value}`);
     }
-    if (!enabled) return { locked: false, password: null };
-    const unified = MOIRE_NOTES_PASSWORD;
+    if (enabled) sawTrue = true;
+    else sawFalse = true;
+  }
+  if (sawTrue && sawFalse) {
+    throw new Error(`Conflicting lock markers in ${sourcePath || 'note'}`);
+  }
+  for (const name of LOCK_PROPERTY_NAMES) {
+    const value = properties[name];
+    if (value) return { locked: true, password: value };
+  }
+  if (sawTrue) {
+    const unified = MOIRE_NOTES_PASSWORD?.trim() || '';
     if (!unified) {
       throw new Error(
         `Note ${sourcePath || 'note'} is locked without a password: set ${LOCK_PASSWORD_ENV} at build time or add a password row.`
@@ -413,7 +420,10 @@ function buildDrafts(): DraftRecord[] {
       ...parseListProperty(noteConfiguration.properties.tags),
       ...inlineTags
     ])];
-    const { route, kind } = routeFromContentSource(sourcePath, noteConfiguration.properties.slug);
+    const { route, kind } = routeFromContentSource(
+      sourcePath,
+      noteConfiguration.properties.slug || metadata.slug || undefined
+    );
     const date = noteConfiguration.properties.date ?? metadata.date ?? metadata.created;
 
     const mergedAliases = [...new Set([
@@ -621,11 +631,13 @@ function contentOptions(
 }
 
 const searchTextByRoute = new Map<string, string>();
+const aliasPropertyByRoute = new Map<string, string>();
 
 function buildRecords(): ContentRecord[] {
   const drafts = buildDrafts();
   drafts.push(...implicitSections(drafts));
   searchTextByRoute.clear();
+  aliasPropertyByRoute.clear();
 
   const routes = new Map<string, string>();
   for (const draft of drafts) {
@@ -691,6 +703,9 @@ function buildRecords(): ContentRecord[] {
     for (const name of [...LOCK_PROPERTY_NAMES, ...LOCKED_MARKER_NAMES]) {
       delete publicProperties[name];
     }
+    if (publicProperties.aliases) {
+      aliasPropertyByRoute.set(draft.route, publicProperties.aliases);
+    }
     return {
       route: draft.route,
       kind: draft.kind,
@@ -700,7 +715,7 @@ function buildRecords(): ContentRecord[] {
       html,
       created: draft.created,
       updated: draft.updated,
-      tags: draft.tags,
+      tags: draft.locked ? [] : draft.tags,
       parentRoute: draft.parentRoute,
       hidden: draft.hidden,
       locked: draft.locked,
@@ -708,7 +723,7 @@ function buildRecords(): ContentRecord[] {
       coverImage: postMedia.coverImage,
       imageCount: postMedia.imageCount,
       ogImage: postMedia.ogImage,
-      properties: publicProperties,
+      properties: draft.locked ? {} : publicProperties,
       options: contentOptions(draft, properties),
       wordCount: draft.locked ? 0 : wordCount,
       readingMinutes: draft.locked ? 1 : Math.max(1, Math.ceil(wordCount / 220))
@@ -744,7 +759,12 @@ const lockedMaterialsByRoute = new Map<string, { html: string; password: string 
 
 const records = buildRecords();
 const recordsByRoute = new Map(records.map((record) => [record.route, record]));
-const aliasEntries = buildAliasEntries(records);
+const aliasEntries = buildAliasEntries(
+  records.map((record) => {
+    const aliases = aliasPropertyByRoute.get(record.route);
+    return aliases === undefined ? record : { ...record, properties: { ...record.properties, aliases } };
+  })
+);
 const aliasesByRoute = new Map(aliasEntries.map((entry) => [
   entry.route.normalize('NFC').toLocaleLowerCase(),
   entry.target
@@ -814,7 +834,7 @@ function buildArchiveGroupsIndex(posts: ContentRecord[]): ArchiveGroup[] {
 
 const postNeighborsByRoute = buildPostNeighborsIndex();
 const discoverablePosts = records
-  .filter((record) => record.kind === 'post' && isDiscoverable(record))
+  .filter((record) => record.kind === 'post' && isDiscoverable(record) && !record.locked)
   .sort((left, right) => compareContent('create', left, right));
 const tagGroups = buildTagGroupsIndex(discoverablePosts);
 const tagGroupsBySlug = new Map(tagGroups.map((group) => [group.slug, group]));
@@ -922,7 +942,6 @@ export function getAllPublicRoutes(): string[] {
       ? ['/tags/', ...tagGroups.map((group) => `/tags/${encodeURIComponent(group.slug)}/`)]
       : []),
     ...(config.features.archive ? ['/archive/'] : []),
-    '/search/',
     ...(config.features.qrCode ? ['/qr/'] : []),
     '/feed.xml',
     '/sitemap.xml'

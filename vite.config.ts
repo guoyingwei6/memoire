@@ -39,6 +39,7 @@ export default defineConfig({
     sveltekit({
       adapter: adapter({ fallback: '404.html' }),
       prerender: {
+        entries: ['*', '/search.json'],
         handleUnseenRoutes: ({ routes }) => {
           const unexpected = routes.filter((route) => route !== '/tags/[tag]');
           if (unexpected.length) {

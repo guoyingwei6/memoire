@@ -79,16 +79,21 @@ The configuration table itself is removed before the Home page Markdown renders.
 
 ## Site settings
 
-Use `/settings/` for site-level settings. The form writes `site.config.json`
-on the `main` branch and Cloudflare Pages redeploys the site.
+Click your **author name in the page footer** (the discreet Montaigne-style
+entry) to open `/settings/` for site-level settings. The form writes
+`site.config.json` on the `main` branch and Cloudflare Pages redeploys the site.
 
 The editable site settings are:
 
-- title, author, description, domain, logo emoji and right-to-left text;
+- title, author, description, domain (`site.domain`), optional language
+  (`site.lang`, BCP 47 tag, default `en`, e.g. `zh-CN`), logo emoji and
+  right-to-left text;
 - Twitter, Instagram, GitHub, YouTube, Mastodon and public email;
 - background, text, secondary text and link colors (with five built-in presets,
   one-click reset, paired pickers/Hex inputs and live preview);
-- QR, Tags, Archive, folder-name, previous/next, footer and metadata display.
+- QR, Tags, Archive, folder-name, previous/next, footer and metadata display
+  using positive toggle labels (for example, `Show QR code link`,
+  `Show tags link`, `Show archive link`).
 
 These settings are intentionally not read from the Apple Notes root `index` note.
 This avoids a conflict where a future Notes sync would override settings saved
@@ -162,6 +167,10 @@ authorized folder requires no index edit and no exporter change.
   `src/lib/feed-policy.js` resolves routes with RFC-3986 percent-encoding while
   preserving project subpaths, ensuring consistent canonical links, RSS items
   and sitemap entries for CJK slugs.
+- **On-demand search index**: `/search/` carries
+  `<meta name="robots" content="noindex" />`, is excluded from `sitemap.xml`,
+  and fetches the prerendered static `/search.json` index on demand instead of
+  embedding all entries directly into the search page HTML.
 
 ## Link previews (allowlist)
 
@@ -184,9 +193,11 @@ ordinary safe hyperlinks.
 
 Prefix an Apple Note title with `_` to keep it out of the public snapshot.
 `Memoire-Sync` skips both `_`-prefixed note titles and `_`-prefixed folders;
-the optional macOS exporter skips `_`-prefixed notes before writing
-`notes-export/public-notes.json`. Remote builds therefore create no page, media,
-Tags/Archive entry, feed item or Sitemap entry for them.
+the optional macOS exporter (`scripts/notes/export-macos-notes.mjs`) likewise
+skips `_`-prefixed note titles and `_`-prefixed child folders before writing
+`notes-export/public-notes.json` (unless drafts are explicitly included).
+Remote builds therefore create no page, media, Tags/Archive entry, feed item
+or Sitemap entry for them.
 
 This is a publication rule, not access control for content that was previously
 published. If a note or attachment already exists in Git history, removing it
@@ -210,16 +221,42 @@ bindings itself.
 
 ## Note password protection
 
-> **Security warning:** `notes-export/public-notes.json` stores raw note `body`
-> and `markdown`—including any `password` value written in a note's
-> `name | value` table—in **plaintext** inside the repository. Always keep the
-> repository **private**. Only the built static HTML output is encrypted with
-> AES-256-GCM at build time. Using `locked: yes` with `MOIRE_NOTES_PASSWORD`
-> avoids storing the shared password in the snapshot, though the note body
-> itself remains plaintext in the private snapshot.
+> **Lightweight casual/fun gate — not high-security encryption:** Single-note
+> password protection is designed as a lightweight casual/fun gate for hobby
+> personal blogs (for example, keeping everyday photos behind a simple passcode
+> from casual browsing). It is **not** high-assurance secrecy and does not
+> guarantee protection against brute-force cracking or offline guessing. Do not
+> store highly sensitive private information, credentials, or secrets in Notes
+> synced to GitHub.
 
-Add a `name | value` configuration table to an ordinary note with a `password`
-field to lock that note:
+### Three technical boundaries
+
+1. **Private repository required:** `notes-export/public-notes.json` stores raw
+   note `body` and `markdown` — including any inline `password` value written
+   in a note's `name | value` table — in **plaintext** inside Git history. Keep
+   the repository **Private**. `Memoire-Sync` checks repository visibility via
+   `GET /repos/{owner}/{repo}`, and GitHub Actions (`MEMOIRE_REPO_PRIVATE`)
+   blocks password/lock notes when the repository is **Public**. Using
+   `locked: yes` with `MOIRE_NOTES_PASSWORD` avoids storing the shared password
+   in the snapshot, though the note body itself remains plaintext in the
+   private snapshot.
+2. **Native `name | value` table required (fail-closed):** Place lock keys
+   (`password`, `密码`, `locked`, `锁定`, `private`) inside a native 2-column
+   table with a `name | value` header row (plus a delimiter row for Markdown
+   pipe tables) and a non-empty password value. A missing header row, mismatched
+   cell count on a lock row, or empty password **fails closed** and aborts sync
+   or build rather than rendering plaintext. Password cell values preserve
+   special Markdown characters (`**`, `__`, `` ` ``, `[...](...)`) verbatim.
+3. **Encryption scope:** Build-time **AES-256-GCM** (with PBKDF2 key
+   derivation) encrypts only the article HTML body. Locked notes clear `tags`
+   and custom `properties`, are excluded from `/tags/`, `/archive/`,
+   `/search.json`, RSS feeds, and `sitemap.xml`, and display a `🔒` indicator
+   alongside the title and lock notice in section listings. Bottom metadata and
+   previous/next navigation stay hidden until unlocked. **Standalone static
+   image and attachment URLs have no server-side access control.**
+
+Add a native `name | value` configuration table to an ordinary note with a
+`password` field to lock that note:
 
 ```markdown
 | name | value |
@@ -229,13 +266,16 @@ field to lock that note:
 
 Chinese field name `密码` is also accepted. A locked note will:
 
-- encrypt its rendered HTML at build time with **AES-256-GCM** (PBKDF2 key
-  derivation) and store only ciphertext in the page
+- encrypt its rendered article HTML body at build time with **AES-256-GCM**
+  (PBKDF2 key derivation) and store only ciphertext in the article HTML
 - show a lock prompt; readers decrypt and render the body in the browser after
   entering the correct password
-- stay visible in section listings (title plus the lock notice as summary) while
-  being excluded from search indexes, RSS feeds, and the sitemap
-- never ship the plaintext body or password value in static build output
+- stay visible in section listings with a `🔒` indicator (title plus the lock
+  notice as summary), with `tags` and custom `properties` cleared and excluded
+  from `/tags/`, `/archive/`, `/search.json`, RSS feeds, and `sitemap.xml`
+- omit the article body plaintext and password value from the generated article
+  HTML (while standalone static media and attachment files remain directly
+  addressable without server-side access control)
 
 To use one shared password instead of writing it into every note, add:
 
@@ -247,7 +287,10 @@ To use one shared password instead of writing it into every note, add:
 
 and set Cloudflare Pages environment variable
 `MOIRE_NOTES_PASSWORD=your-shared-password` (or
-`export MOIRE_NOTES_PASSWORD=...` before a local `pnpm build`).
+`export MOIRE_NOTES_PASSWORD=...` before a local `pnpm build`). Private
+repositories using shared `locked: yes` notes should also add
+`MOIRE_NOTES_PASSWORD` to GitHub repository Actions secrets so
+`.github/workflows/verify.yml` passes in CI.
 
 ## Adaptive colors and accent UI
 

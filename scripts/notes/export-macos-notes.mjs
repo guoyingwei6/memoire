@@ -36,6 +36,8 @@ const RESERVED_SECTION_SLUGS = new Set([
   'robots-txt',
   'rss-xml',
   'search',
+  'search-json',
+  'search.json',
   'settings',
   'sitemap-xml',
   'tags'
@@ -88,7 +90,9 @@ function run(argv) {
   const rootMeta = noteMeta(rootIndex);
   rootMeta.body = String(rootIndex.body());
 
-  const sections = root.folders().map(function(folder) {
+  const sections = root.folders().filter(function(folder) {
+    return includeDrafts || !isDraftName(folder.name());
+  }).map(function(folder) {
     const notes = folder.notes().filter(function(note) {
       return includeDrafts || !isDraftName(note.name());
     }).map(noteMeta);
@@ -771,6 +775,10 @@ function attachNativeAttachments(snapshot, databasePath, notesDirectory, mediaDi
       continue;
     }
     const extension = extensionForAttachment(buffer, row, media, sourcePath);
+    if (extension === 'svg') {
+      diagnostics.attachments.skippedImages += 1;
+      continue;
+    }
     const kind = attachmentKind(row.uti, extension);
     const title = row.title || row.filename || media?.filename || basename(sourcePath);
     const note = notesByPrimaryKey.get(row.noteId);

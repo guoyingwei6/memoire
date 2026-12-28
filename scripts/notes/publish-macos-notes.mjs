@@ -2,6 +2,12 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import {
+  normalizePropertyName,
+  parseBooleanProperty,
+  parseIndexNoteConfiguration,
+  parseNoteConfiguration
+} from '../../src/lib/config/index-note.js';
 
 const args = new Map();
 for (let index = 2; index < process.argv.length; index += 1) {
@@ -187,6 +193,172 @@ function readCommittedSnapshot(repoPath) {
   }
 }
 
+const LOCK_KEYS = new Set(['password', '密码', 'locked', '锁定', 'private']);
+
+function isDraftTitle(value) {
+  return String(value || '').trim().startsWith('_');
+}
+
+function decodeHtmlEntities(value) {
+  return String(value || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (match, code) => {
+      const point = Number(code);
+      return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+    })
+    .replace(/&#x([\da-f]+);/gi, (match, code) => {
+      const point = Number.parseInt(code, 16);
+      return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+    })
+    .replace(/&amp;/gi, '&');
+}
+
+function htmlToPlainLines(html) {
+  return decodeHtmlEntities(
+    String(html || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:div|p|li|tr|h[1-6])\b[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+  );
+}
+
+function textHasLockConfig(text, isRoot) {
+  if (!String(text || '').trim()) return false;
+  let parsed;
+  try {
+    parsed = isRoot
+      ? parseIndexNoteConfiguration(text)
+      : parseNoteConfiguration(text);
+  } catch (error) {
+    if (error instanceof Error && /lock table/i.test(error.message)) return true;
+    return false;
+  }
+  for (const [key, value] of Object.entries(parsed.properties)) {
+    if (!LOCK_KEYS.has(key)) continue;
+    if (key === 'password' || key === '密码' || parseBooleanProperty(value) !== false) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasLockedNoteInSnapshot(snapshotData) {
+  const candidates = [
+    ...(snapshotData?.root?.notes ?? []).map((note) => ({ note, isRoot: true })),
+    ...(snapshotData?.sections ?? []).flatMap((section) => (section.notes ?? [])
+      .filter((note) => !isDraftTitle(note.name))
+      .map((note) => ({ note, isRoot: false })))
+  ];
+  for (const { note, isRoot } of candidates) {
+    for (const table of [...String(note.body || '').matchAll(/<table\b[\s\S]*?<\/table>/gi)].map((match) => match[0])) {
+      const rows = [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)]
+        .map((row) => [...row[1].matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)]
+          .map((cell) => decodeHtmlEntities(cell[1].replace(/<[^>]+>/g, '')).trim()))
+        .filter((row) => row.length);
+      if (!rows.length) continue;
+      const header = rows[0].map((cell) => normalizePropertyName(cell));
+      const nameIndex = header.indexOf('name');
+      const valueIndex = header.indexOf('value');
+      const isSettingsHeader = rows.length >= 2 && nameIndex !== -1 && valueIndex !== -1;
+      for (const row of isSettingsHeader ? rows.slice(1) : rows) {
+        if (isSettingsHeader) {
+          if (row.length !== header.length && row.some((cell) => LOCK_KEYS.has(normalizePropertyName(cell)))) {
+            return true;
+          }
+          const key = normalizePropertyName(row[nameIndex] ?? '');
+          if (!LOCK_KEYS.has(key)) continue;
+          if (key === 'password' || key === '密码' || parseBooleanProperty(row[valueIndex] ?? '') !== false) {
+            return true;
+          }
+        } else if (LOCK_KEYS.has(normalizePropertyName(row[0] ?? ''))) {
+          return true;
+        }
+      }
+    }
+    if (typeof note.markdown === 'string' && textHasLockConfig(note.markdown, isRoot)) {
+      return true;
+    }
+    if (textHasLockConfig(htmlToPlainLines(note.body), isRoot)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseGitHubRepo(remoteUrl) {
+  const match = String(remoteUrl || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+  return match ? { owner: match[1], repo: match[2] } : null;
+}
+
+async function assertNotPublicGitHubRepoIfLocked(snapshotData) {
+  if (!push || dryRun || !hasLockedNoteInSnapshot(snapshotData)) return;
+  const remoteRes = run('git', ['remote', 'get-url', remote], { capture: true, allowFailure: true });
+  if (remoteRes.status !== 0) {
+    throw new Error(`Unable to determine git remote "${remote}" while verifying visibility for locked notes.`);
+  }
+  const remoteUrl = remoteRes.stdout.trim();
+  if (!/github\.com/i.test(remoteUrl)) return;
+  const repoInfo = parseGitHubRepo(remoteUrl);
+  if (!repoInfo) {
+    throw new Error(`Unable to parse GitHub owner/repo from remote "${remoteUrl}" while verifying visibility for locked notes.`);
+  }
+  const ghRes = spawnSync('gh', ['api', `repos/${repoInfo.owner}/${repoInfo.repo}`, '--jq', '.private'], {
+    encoding: 'utf8',
+    stdio: 'pipe'
+  });
+  if (!ghRes.error && ghRes.status === 0) {
+    const visibility = ghRes.stdout.trim();
+    if (visibility === 'true') return;
+    if (visibility === 'false') {
+      throw new Error(
+        `Refusing to commit or push locked notes to Public GitHub repository ${repoInfo.owner}/${repoInfo.repo}.`
+      );
+    }
+  }
+  let response;
+  try {
+    response = await fetch(`https://api.github.com/repos/${repoInfo.owner}/${repoInfo.repo}`, {
+      headers: {
+        accept: 'application/vnd.github+json',
+        'user-agent': 'memoire-macos-publish'
+      },
+      signal: AbortSignal.timeout(5000)
+    });
+  } catch (error) {
+    throw new Error(
+      `Unable to verify GitHub repository visibility for ${repoInfo.owner}/${repoInfo.repo} while publishing locked notes: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (response.status === 404) return;
+  if (!response.ok) {
+    throw new Error(
+      `Unable to verify GitHub repository visibility for ${repoInfo.owner}/${repoInfo.repo} (HTTP ${response.status}) while publishing locked notes.`
+    );
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error(
+      `Invalid JSON from GitHub API when verifying visibility for ${repoInfo.owner}/${repoInfo.repo} while publishing locked notes.`
+    );
+  }
+  if (typeof payload?.private !== 'boolean') {
+    throw new Error(
+      `GitHub API did not return a boolean "private" field for ${repoInfo.owner}/${repoInfo.repo} while publishing locked notes.`
+    );
+  }
+  if (payload.private === false) {
+    throw new Error(
+      `Refusing to commit or push locked notes to Public GitHub repository ${repoInfo.owner}/${repoInfo.repo}.`
+    );
+  }
+}
+
 const currentBranch = output('git', ['branch', '--show-current']);
 if (currentBranch !== branch) {
   throw new Error(`Refusing to publish from branch "${currentBranch}". Expected "${branch}".`);
@@ -301,6 +473,10 @@ if (!skipExport) {
   if (!dryRun) {
     prunedFiles = pruneUnreferencedMedia(mediaPath, targetSnapshot);
   }
+}
+
+if (push && !dryRun) {
+  await assertNotPublicGitHubRepoIfLocked(targetSnapshot);
 }
 
 const existingPublishPaths = publishRepoPaths.filter((repoPath) => existsSync(resolve(repoRoot, repoPath)));

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
@@ -14,6 +14,7 @@ const generator = resolve('scripts/images/generate-responsive-media.mjs');
 const generatorSource = readFileSync(generator, 'utf8');
 assert.match(generatorSource, /findReferencedImages/, 'responsive-media generation must inspect Markdown image references');
 assert.match(generatorSource, /no usable WebP derivative was produced/, 'referenced HEIC files must fail when no WebP is available');
+assert.doesNotMatch(generatorSource, /unlimited:\s*true/, 'sharp must not disable pixel limits');
 
 function runGenerator() {
   const output = execFileSync(process.execPath, [
@@ -65,6 +66,18 @@ try {
   const fourth = runGenerator();
   assert.equal(fourth.removed.length, 3, 'derivatives whose source disappeared should be removed');
   assert.deepEqual(readdirSync(outputDir), [], 'stale responsive images must not survive source deletion');
+
+  const hashedStem = '0123456789abcdef0123456789abcdef';
+  const hashedSource = join(mediaDir, `${hashedStem}.png`);
+  await sharp({
+    create: { width: 800, height: 600, channels: 3, background: { r: 20, g: 40, b: 60 } }
+  }).png().toFile(hashedSource);
+  assert.equal(runGenerator().generated.length, 1);
+  const future = new Date(Date.now() + 60_000);
+  utimesSync(hashedSource, future, future);
+  const hashedReused = runGenerator();
+  assert.equal(hashedReused.generated.length, 0, 'content-addressed stems should reuse cache despite mtime changes');
+  assert.equal(hashedReused.reused.length, 1);
 
   writeFileSync(join(contentDir, 'heic-note.md'), '![](media/referenced.heic)\n');
   writeFileSync(join(mediaDir, 'referenced.heic'), Buffer.from('not a real HEIC file'));

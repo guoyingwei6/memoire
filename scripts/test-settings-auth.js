@@ -45,6 +45,8 @@ assert.equal(
   'public, max-age=14400, must-revalidate',
   'HTML and non-fingerprinted assets must retain the platform cache policy'
 );
+assert.equal(ordinaryAsset.headers.get('x-content-type-options'), 'nosniff');
+assert.equal(ordinaryAsset.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
 
 const crossOriginLogin = await worker.fetch(
   new Request(`${origin}/api/settings/login`, {
@@ -208,6 +210,82 @@ try {
     'Updated through the authenticated settings test.',
     'the authenticated save must send the validated config to GitHub'
   );
+  assert.equal(authenticatedSave.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(authenticatedSave.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+
+  const positiveForm = new FormData();
+  for (const [key, value] of saveForm.entries()) {
+    if (key !== 'features.hideQrCode') positiveForm.set(key, value);
+  }
+  positiveForm.set('site.lang', 'zh-CN');
+  positiveForm.set('social.twitter', '@memoire_app');
+  positiveForm.set('social.instagram', 'https://instagram.com/memoire.app');
+  positiveForm.set('social.github', 'memoire-dev');
+  positiveForm.set('features.usePositiveToggles', '1');
+  positiveForm.set('features.qrCode', 'on');
+  positiveForm.set('features.tags', 'on');
+  const positiveSave = await worker.fetch(
+    new Request(`${origin}/api/settings`, {
+      method: 'POST',
+      headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+      body: positiveForm
+    }),
+    env
+  );
+  assert.equal(positiveSave.status, 200);
+  assert.equal(writtenConfig?.site?.lang, 'zh-CN');
+  assert.equal(writtenConfig?.features?.qrCode, true);
+  assert.equal(writtenConfig?.features?.tags, true);
+  assert.equal(writtenConfig?.features?.archive, false);
+
+  const clearLangForm = new FormData();
+  for (const [key, value] of positiveForm.entries()) clearLangForm.set(key, value);
+  clearLangForm.set('site.lang', '');
+  const clearLangSave = await worker.fetch(
+    new Request(`${origin}/api/settings`, {
+      method: 'POST',
+      headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+      body: clearLangForm
+    }),
+    env
+  );
+  assert.equal(clearLangSave.status, 200);
+  assert.equal('lang' in writtenConfig.site, false, 'empty site.lang must delete next.site.lang');
+
+  for (const [field, value] of [
+    ['site.lang', 'invalid lang!'],
+    ['site.description', 'x'.repeat(501)],
+    ['social.twitter', 'too-long-or-hyphenated'],
+    ['social.instagram', 'bad handle!'],
+    ['social.github', '-leading-dash']
+  ]) {
+    const invalidForm = new FormData();
+    for (const [key, entry] of saveForm.entries()) invalidForm.set(key, entry);
+    invalidForm.set(field, value);
+    const invalidResponse = await worker.fetch(
+      new Request(`${origin}/api/settings`, {
+        method: 'POST',
+        headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+        body: invalidForm
+      }),
+      env
+    );
+    assert.equal(invalidResponse.status, 400, `${field}=${value.slice(0, 20)} must be rejected`);
+  }
+
+  globalThis.fetch = async () => new Response('secret upstream trace', { status: 403 });
+  const upstreamErrorResponse = await worker.fetch(
+    new Request(`${origin}/api/settings`, {
+      method: 'POST',
+      headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+      body: saveForm
+    }),
+    env
+  );
+  assert.equal(upstreamErrorResponse.status, 400);
+  const upstreamErrorBody = await upstreamErrorResponse.json();
+  assert.match(upstreamErrorBody.error, /HTTP 403/);
+  assert.doesNotMatch(upstreamErrorBody.error, /secret upstream trace/);
 
   const { GITHUB_REPOSITORY: _omittedRepo, ...envWithoutRepo } = env;
   const missingRepoSave = await worker.fetch(

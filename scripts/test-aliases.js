@@ -10,6 +10,12 @@ for (const value of [
   'nested/relative',
   'https://example.com',
   '/tags/hidden',
+  '/api/settings/',
+  '/settings/',
+  '/settings/profile/',
+  '/search.json',
+  '/search.json/old/',
+  '/blog/search.json',
   '/blog/feed.xml/',
   '/bad path/'
 ]) {

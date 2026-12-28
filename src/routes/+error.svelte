@@ -20,7 +20,11 @@
 
 <h1>{heading}</h1>
 <p>{description}</p>
-<a class="error-home" href={`${base}/` || '/'}>Return home</a>
+<p class="error-actions">
+  <a class="error-home" href={`${base}/`}>Return home</a>
+  <span aria-hidden="true">·</span>
+  <a class="error-home" href={`${base}/search/`}>Search notes</a>
+</p>
 
 <style>
   p {
@@ -28,7 +32,17 @@
     color: var(--secondary);
   }
 
+  .error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+
   .error-home {
-    color: var(--accent);
+    color: var(--accent-ink);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.18em;
   }
 </style>

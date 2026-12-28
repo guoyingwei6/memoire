@@ -32,16 +32,32 @@ Use these settings for your Memoire site:
 variables. Do not commit them to the repository, frontend code or URLs. The
 settings API writes only `site.config.json` on the configured branch.
 
-`pnpm verify` runs tests and type checks before the build. Both `precheck` and
-`prebuild` execute `pnpm run notes:prepare`:
+`pnpm verify` executes `pnpm run notes:prepare` **once**, followed by tests,
+type checks, build, and build-output assertions:
+
+```sh
+pnpm run notes:prepare && pnpm test && pnpm run check:only && pnpm run build:only && pnpm test:build
+```
+
+Running `pnpm check` or `pnpm run build` standalone still invokes
+`pnpm run notes:prepare` via `precheck` / `prebuild`. `notes:prepare` runs:
 
 ```sh
 node scripts/notes/build-content-from-export.mjs --in notes-export/public-notes.json --content content --clean true && node scripts/images/generate-responsive-media.mjs --content content
 ```
 
 That means Cloudflare regenerates `content/**` and responsive WebP derivatives
-from the committed `notes-export/public-notes.json` snapshot before SvelteKit
-builds the static site.
+from the committed `notes-export/public-notes.json` snapshot once before
+SvelteKit builds the static site.
+
+Both `.github/workflows/verify.yml` and `.github/workflows/pages.yml` also pass
+`MEMOIRE_REPO_PRIVATE: ${{ github.event.repository.private }}` to `pnpm verify`.
+When `MEMOIRE_REPO_PRIVATE=false` (Public repository),
+`scripts/notes/build-content-from-export.mjs` aborts the build if any active
+note contains password or lock settings. Private repositories using shared
+`locked: yes` notes (`MOIRE_NOTES_PASSWORD`) should also add
+`MOIRE_NOTES_PASSWORD` to GitHub repository Actions secrets so
+`.github/workflows/verify.yml` passes in CI.
 
 ## Deployment boundary
 
@@ -53,17 +69,34 @@ runs `pnpm verify` on pushes and pull requests without deploying.
 
 `.github/workflows/pages.yml` provides an optional static deployment to GitHub
 Pages for **public** repositories without password-locked notes or `_` drafts
-(note that GitHub Pages does not run `static/_worker.js`, so `/settings/` is
-unavailable there). To enable it on your repository created from the template,
-set the repository variable `ENABLE_GITHUB_PAGES=true`. On each push to `main`
-(or manual `workflow_dispatch`), the workflow sets `site.domain` and `BASE_PATH`
-automatically for project or user Pages sites in the CI working copy, runs
-`pnpm verify`, and publishes `build/`.
+(note that GitHub Pages does not run `static/_worker.js`, so `/settings/` shows
+a static-host guidance card instead of an editable form):
 
-## Browser cache policy
+1. Open `Settings -> Pages -> Build and deployment -> Source: GitHub Actions`.
+2. Open `Settings -> Secrets and variables -> Actions -> Variables` and add
+   `ENABLE_GITHUB_PAGES=true`.
+3. Open `Actions -> Deploy GitHub Pages` and click `Run workflow` once (or push
+   a commit to `main`).
+4. Because `/settings/` displays a static-host guidance card on GitHub Pages,
+   edit `site.config.json` directly in Git.
+
+On each push to `main` (or manual `workflow_dispatch`), the workflow sets
+`site.domain` and `BASE_PATH` automatically for project or user Pages sites in
+the CI working copy, runs `pnpm verify` with `MEMOIRE_REPO_PRIVATE`, and
+publishes `build/`.
+
+## Browser cache & security headers
 
 Both `static/_headers` and the Advanced Mode Worker (`static/_worker.js`) apply
-this header to `/_app/immutable/*` (for successful responses in the Worker):
+these baseline security headers:
+
+```text
+X-Content-Type-Options: nosniff
+Referrer-Policy: strict-origin-when-cross-origin
+```
+
+They also apply this cache header to `/_app/immutable/*` (for successful
+responses in the Worker):
 
 ```text
 Cache-Control: public, max-age=31536000, immutable
@@ -76,9 +109,15 @@ Cloudflare policy and are not cached for one year.
 
 ## Build verification & static performance
 
-- **Verification pipeline (`pnpm verify`)**: runs
-  `pnpm test && pnpm check && pnpm run build && pnpm test:build`, covering unit
-  tests, `svelte-check`, static site generation and build-output assertions.
+- **Verification pipeline (`pnpm verify`)**: runs `notes:prepare` once, then
+  `pnpm test`, `pnpm run check:only`, `pnpm run build:only`, and
+  `pnpm test:build`. `scripts/test-build-output.js` verifies `search.json`,
+  checks `_headers` for `X-Content-Type-Options: nosniff`, confirms `sitemap.xml`
+  excludes `/search/`, and checks `og:image` meta tags for valid `https://` URLs
+  without duplicate `BASE_PATH`.
+- **On-demand `/search.json`**: `/search/` renders `<meta name="robots" content="noindex" />`
+  (excluded from `sitemap.xml`) and fetches `/search.json` on demand rather than
+  embedding the entire index in the page HTML.
 - **25 MiB asset limit**: `scripts/test-build-output.js` fails the build if any
   file in `build/` exceeds Cloudflare Pages' `25 MiB` (`25 * 1024 * 1024` bytes)
   single-file limit.
@@ -89,15 +128,19 @@ Cloudflare policy and are not cached for one year.
   `/api/settings*` to the Pages Worker. Prerendered HTML, feeds, sitemap, media
   and static assets are served directly from the Cloudflare CDN edge.
 - **Immutable asset headers (`static/_headers`)**: serves fingerprinted
-  `/_app/immutable/*` bundles with a one-year `immutable` cache lifetime.
+  `/_app/immutable/*` bundles with a one-year `immutable` cache lifetime and
+  baseline `X-Content-Type-Options` / `Referrer-Policy` headers.
 - **Cached responsive WebP media**: `scripts/images/generate-responsive-media.mjs`
   filters candidate widths (`640`, `960`, `1280`, `1920` px) to those smaller
   than `originalWidth` (falling back to `[originalWidth]` for smaller images)
-  and emits WebP derivatives using `.meta.json` caches under
+  and emits WebP derivatives (without Sharp's `{ unlimited: true }` flag) using
+  `.meta.json` caches under
   `node_modules/.cache/imagetools/moire-responsive-media-v1` (overridable via
-  `MOIRE_MEDIA_CACHE_DIR`). `src/lib/server/content.ts` excludes raw raster
-  originals in `/content/media/*.{avif,heic,heif,jpeg,jpg,png,webp}` and
-  `/content/responsive-media/**` from direct copying so `build/` ships WebP
+  `MOIRE_MEDIA_CACHE_DIR`). For 32-character lowercase hex MD5 stems, cache
+  lookup matches on `sourceSize` without requiring `sourceMtimeMs`, avoiding
+  redundant re-encoding across CI checkouts. `src/lib/server/content.ts` excludes
+  raw raster originals in `/content/media/*.{avif,heic,heif,jpeg,jpg,png,webp}`
+  and `/content/responsive-media/**` from direct copying so `build/` ships WebP
   derivatives without original raster photos; `scripts/test-build-output.js`
   explicitly asserts zero `.heic`/`.heif` outputs in `build/`.
 - **Client hover preload**: `src/app.html` sets
@@ -110,9 +153,15 @@ Cloudflare policy and are not cached for one year.
 
 ## Web settings (`/settings/`)
 
-`/settings/` is an editable site settings page. It saves only
-`site.config.json` on the configured branch through the Cloudflare Pages
-Function at `/api/settings`.
+Click your **author name in the page footer** (the discreet Montaigne-style
+entry) to open `/settings/`. It saves only `site.config.json` on the configured
+branch through the Cloudflare Pages Function at `/api/settings`.
+
+When `/api/settings/session` returns HTTP `404`, `405`, or a non-JSON response
+(such as on GitHub Pages where `static/_worker.js` does not run), `/settings/`
+displays a static-host guidance card explaining that editing in the browser
+requires Cloudflare Pages (`GITHUB_REPOSITORY`, `GITHUB_TOKEN`, and
+`SETTINGS_PASSWORD`) and recommending direct edits to `site.config.json` in Git.
 
 Saving requires `GITHUB_REPOSITORY`, `GITHUB_TOKEN` and the admin password
 stored in Cloudflare as `SETTINGS_PASSWORD`. After a successful sign-in, the
@@ -123,10 +172,21 @@ session and do not ask for the password again until it expires.
 
 The web form controls site-level settings:
 
-- title, author, description, domain, logo emoji and right-to-left text;
+- title, author, description, domain (`site.domain`), optional language
+  (`site.lang`, default `en`, e.g. `zh-CN`), logo emoji and right-to-left text;
 - Twitter, Instagram, GitHub, YouTube, Mastodon and public email;
 - background, text, secondary text and link colors;
-- QR, Tags, Archive, folder-name, previous/next, footer and metadata display.
+- QR, Tags, Archive, folder-name, previous/next, footer and metadata display
+  using positive toggle labels (`Show QR code link`, `Show tags link`,
+  `Show archive link`, etc., submitted with `features.usePositiveToggles=1`;
+  `static/_worker.js` retains compatibility with legacy `hide*` keys).
+
+`src/hooks.server.ts` injects both `site.lang` and the computed SSR
+`color-scheme` (`dark` when background luminance `< 0.35`, otherwise `light`)
+plus theme custom properties directly onto `<html>` so `:root` acts as the
+single source of truth. The settings page also displays an unsaved-changes
+indicator, a contrast warning when text vs. background contrast falls below
+`4.5`, and a dismiss button (plus 5-second auto-dismiss) on success toasts.
 
 ### Color presets and live preview
 

@@ -107,6 +107,8 @@ const appleMap = render('[https://maps.apple.com/?ll=40.025272,116.286638&q=%E5%
 assert.match(appleMap, /class="link-embed link-embed-card link-embed-map link-embed-apple-map"/, 'Apple Maps links should render as map cards');
 assert.match(appleMap, /国家农业图书馆/, 'Apple Maps cards should decode q labels');
 assert.match(appleMap, /40\.025272,116\.286638/, 'Apple Maps cards should show coordinates when available');
+assert.match(appleMap, /<span class="link-card-body"><strong>国家农业图书馆<\/strong><small>Apple Maps · 40\.025272,116\.286638 · maps\.apple\.com<\/small><\/span>/);
+assert.doesNotMatch(appleMap, /link-card-eyebrow/);
 
 const googleMap = render('[https://www.google.com/maps/place/Beijing/@39.904211,116.407395,10z](https://www.google.com/maps/place/Beijing/@39.904211,116.407395,10z)');
 assert.match(googleMap, /class="link-embed link-embed-card link-embed-map link-embed-google-map"/, 'Google Maps links should render as map cards');
@@ -123,6 +125,8 @@ assert.match(xiaohongshu, /Xiaohongshu note 65abcdef/);
 const github = render('[https://github.com/guoyingwei6/memoire](https://github.com/guoyingwei6/memoire)');
 assert.match(github, /class="link-embed link-embed-card link-embed-service link-embed-github"/, 'GitHub repository bare links should render as service cards');
 assert.match(github, /guoyingwei6\/memoire/);
+assert.match(github, /<span class="link-card-body"><strong>guoyingwei6\/memoire<\/strong><small>GitHub · github\.com<\/small><\/span>/);
+assert.doesNotMatch(github, /link-card-eyebrow/);
 
 const doi = render('[https://doi.org/10.1038/s41586-020-2649-2](https://doi.org/10.1038/s41586-020-2649-2)');
 assert.match(doi, /class="link-embed link-embed-card link-embed-service link-embed-doi"/, 'DOI bare links should render as service cards');
@@ -162,6 +166,43 @@ assert.match(
   /moire-attachment-pdf"><div class="attachment-main">[\s\S]*?<a class="attachment-open"[^>]*>Open<\/a><\/div><iframe/,
   'PDF Open links should stay in the same header position as audio attachments'
 );
+
+const fencedAttachment = render(`
+\`\`\`md
+::moire-attachment
+type: pdf
+title: Literal
+href: ../media/attachments/literal.pdf
+::
+\`\`\`
+
+~~~
+::moire-attachment
+type: pdf
+title: Tilde
+href: ../media/attachments/tilde.pdf
+::
+~~~
+`);
+assert.doesNotMatch(fencedAttachment, /class="moire-attachment/, 'attachments inside fenced code blocks must stay literal');
+
+for (const unsafeHref of [
+  '',
+  'https://evil.example/a.pdf',
+  '/etc/passwd',
+  '../media/attachments/../secret.pdf',
+  '../media/attachments/icon.svg',
+  '../media/attachments/icon.%73vg',
+  '../media/attachments/doc.pdf?x=1',
+  '../media/attachments/doc.pdf#p=1',
+  '..\\media\\attachments\\doc.pdf'
+]) {
+  const rendered = render(`::moire-attachment\ntype: file\ntitle: Bad\nhref: ${unsafeHref}\n::`);
+  assert.doesNotMatch(rendered, /class="moire-attachment/, `unsafe attachment href must be rejected: ${unsafeHref}`);
+}
+
+const dollarTitle = render(`::moire-attachment\ntype: file\ntitle: Cost $& and $'\nhref: ../media/attachments/receipt.pdf\n::`);
+assert.match(dollarTitle, /Cost \$&amp; and \$&#39;/, 'replacement patterns in attachment titles must not expand');
 
 const labelledMusic = render('[listen](https://embed.music.apple.com/cn/album/marry-you/576670451?i=576670463)');
 assert.doesNotMatch(labelledMusic, /link-embed-apple-music/, 'labelled media links should stay ordinary links');

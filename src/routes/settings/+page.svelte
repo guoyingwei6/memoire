@@ -119,11 +119,17 @@
   const loginEndpoint = `${base}/api/settings/login`;
   const sessionEndpoint = `${base}/api/settings/session`;
 
-  let authState = $state<'login' | 'authenticated'>('login');
+  let authState = $state<'checking' | 'login' | 'authenticated' | 'unavailable'>('checking');
   let loginStatus = $state<'idle' | 'checking' | 'submitting' | 'error'>('idle');
   let loginMessage = $state('');
   let status = $state<'idle' | 'saving' | 'success' | 'error'>('idle');
   let message = $state('');
+  let formDirty = $state(false);
+  let editVersion = 0;
+  const markDirty = () => {
+    editVersion += 1;
+    formDirty = true;
+  };
 
   let bgColor = $state(DEFAULT_PALETTE.background);
   let textColor = $state(DEFAULT_PALETTE.text);
@@ -147,12 +153,20 @@
     PALETTE_PRESETS.find((preset) => matchesPalette(preset.colors))?.id ?? 'custom'
   );
   const isDefaultPalette = $derived(matchesPalette(DEFAULT_PALETTE));
+  const contrastRatio = $derived.by(() => {
+    const fg = relativeLuminance(textColor);
+    const bg = relativeLuminance(bgColor);
+    if (fg === null || bg === null) return null;
+    const [lighter, darker] = fg >= bg ? [fg, bg] : [bg, fg];
+    return (lighter + 0.05) / (darker + 0.05);
+  });
 
   const applyPreset = (preset: PalettePreset) => {
     bgColor = preset.colors.background;
     textColor = preset.colors.text;
     secondaryColor = preset.colors.secondary;
     linkColor = preset.colors.link;
+    markDirty();
   };
 
   const resetDefaultColors = () => {
@@ -160,6 +174,7 @@
     textColor = DEFAULT_PALETTE.text;
     secondaryColor = DEFAULT_PALETTE.secondary;
     linkColor = DEFAULT_PALETTE.link;
+    markDirty();
   };
 
   type StyleSnapshot = {
@@ -232,6 +247,18 @@
     }
   });
 
+  $effect(() => {
+    if (status !== 'success' || !message) return;
+    const timer = setTimeout(() => {
+      status = 'idle';
+      message = '';
+    }, 5000);
+    return () => clearTimeout(timer);
+  });
+
+  const isJsonResponse = (res: Response) =>
+    /^application\/json\b/i.test((res.headers.get('content-type') || '').trim());
+
   const applyResultQuery = () => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('saved') === '1') {
@@ -258,6 +285,11 @@
         headers: { accept: 'application/json' },
         credentials: 'same-origin'
       });
+      if (response.status === 404 || response.status === 405 || !isJsonResponse(response)) {
+        authState = 'unavailable';
+        loginStatus = 'idle';
+        return;
+      }
       const result = await response.json().catch(() => ({}));
       if (response.ok && result.authenticated) {
         authState = 'authenticated';
@@ -266,6 +298,7 @@
         applyResultQuery();
         return;
       }
+      authState = 'login';
       loginStatus = loginMessage ? 'error' : 'idle';
       if (!loginMessage && response.status >= 500) {
         loginStatus = 'error';
@@ -275,6 +308,7 @@
         loginMessage = params.get('error') || 'Sign in again.';
       }
     } catch {
+      authState = 'login';
       loginStatus = 'error';
       loginMessage = 'Unable to check the settings session.';
     }
@@ -317,26 +351,34 @@
 
     status = 'saving';
     message = 'Saving settings…';
+    const submittedVersion = editVersion;
 
     try {
       const response = await fetch(saveEndpoint, {
         method: 'POST',
         body: new FormData(form)
       });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        if (response.status === 401) {
-          authState = 'login';
-          loginStatus = 'error';
-          loginMessage = result.error || 'Your settings session has expired. Sign in again.';
-          status = 'idle';
-          message = '';
-          return;
-        }
-        throw new Error(result.error || `Save failed with HTTP ${response.status}`);
+      const isJson = isJsonResponse(response);
+      const result = isJson ? await response.json().catch(() => null) : null;
+      if (response.status === 401) {
+        authState = 'login';
+        loginStatus = 'error';
+        loginMessage = result?.error || 'Your settings session has expired. Sign in again.';
+        status = 'idle';
+        message = '';
+        return;
+      }
+      if (!response.ok || !result || (!result.commit && !result.message)) {
+        throw new Error(
+          result?.error ||
+          (isJson
+            ? `Save failed with HTTP ${response.status}`
+            : 'Settings API returned an unexpected non-JSON response. Online saving requires Cloudflare Pages Worker.')
+        );
       }
       status = 'success';
       message = result.message || 'Saved. Redeploying…';
+      if (editVersion === submittedVersion) formDirty = false;
     } catch (error) {
       status = 'error';
       message = error instanceof Error ? error.message : 'Save failed.';
@@ -352,7 +394,23 @@
 
 <article class="settings-page">
   <h1>Settings</h1>
-  {#if authState === 'login'}
+  {#if authState === 'checking'}
+    <section class="settings-checking" aria-live="polite">
+      <p class="settings-note">Checking settings availability…</p>
+    </section>
+  {:else if authState === 'unavailable'}
+    <section class="settings-unavailable" aria-labelledby="settings-unavailable-title">
+      <h2 id="settings-unavailable-title">Settings editor unavailable on this host</h2>
+      <p class="settings-note">
+        Editing at <code>/settings/</code> requires Cloudflare Pages with <code>_worker.js</code>
+        and the <code>GITHUB_REPOSITORY</code>, <code>GITHUB_TOKEN</code>, and
+        <code>SETTINGS_PASSWORD</code> environment variables configured.
+      </p>
+      <p class="settings-help">
+        On static hosts such as GitHub Pages, edit <code>site.config.json</code> directly and rebuild the site.
+      </p>
+    </section>
+  {:else if authState === 'login'}
     <section class="settings-login" aria-labelledby="settings-login-title">
       <h2 id="settings-login-title">Admin sign in</h2>
       <form method="post" action={loginEndpoint} onsubmit={handleLogin}>
@@ -380,7 +438,18 @@
         class={['settings-toast', { success: status === 'success', error: status === 'error' }]}
         role={status === 'error' ? 'alert' : 'status'}
       >
-        {message}
+        <span>{message}</span>
+        {#if status !== 'saving'}
+          <button
+            type="button"
+            class="settings-toast-close"
+            aria-label="Dismiss notification"
+            onclick={() => {
+              status = 'idle';
+              message = '';
+            }}
+          >×</button>
+        {/if}
       </div>
     {/if}
     <p class="settings-note">
@@ -389,7 +458,14 @@
       Apple Notes index tables remain responsible for navigation and content structure.
     </p>
 
-    <form class="settings-form" method="post" action={saveEndpoint} onsubmit={handleSubmit}>
+    <form
+      class="settings-form"
+      method="post"
+      action={saveEndpoint}
+      onsubmit={handleSubmit}
+      oninput={markDirty}
+      onchange={markDirty}
+    >
       <section>
         <h2>General Settings</h2>
         <div class="settings-fields-grid">
@@ -412,6 +488,14 @@
           <label>
             Emoji as a logo
             <input name="site.logoEmoji" value={settings.site.logoEmoji} required />
+          </label>
+          <label>
+            Site language
+            <input
+              name="site.lang"
+              value={settings.site.lang || 'en'}
+              placeholder="en or zh-CN"
+            />
           </label>
         </div>
         <label class="checkbox-row">
@@ -607,19 +691,28 @@
           </p>
           <blockquote class="preview-quote">Changes apply across the whole site after Cloudflare Pages rebuilds.</blockquote>
         </div>
+        {#if contrastRatio !== null && contrastRatio < 4.5}
+          <p class="settings-help" role="status">
+            Text contrast ratio is {contrastRatio.toFixed(1)}:1 (WCAG AA recommends at least 4.5:1 for body text).
+          </p>
+        {/if}
+      </section>
 
+      <section>
+        <h2>Navigation &amp; note display</h2>
+        <input type="hidden" name="features.usePositiveToggles" value="1" />
         <div class="settings-toggles">
           <label class="checkbox-row">
-            <input name="features.hideQrCode" type="checkbox" checked={!settings.features.qrCode} />
-            Hide QR code link
+            <input name="features.qrCode" type="checkbox" checked={settings.features.qrCode} />
+            Show QR code link
           </label>
           <label class="checkbox-row">
-            <input name="features.hideTags" type="checkbox" checked={!settings.features.tags} />
-            Hide tags link
+            <input name="features.tags" type="checkbox" checked={settings.features.tags} />
+            Show tags link
           </label>
           <label class="checkbox-row">
-            <input name="features.hideArchive" type="checkbox" checked={!settings.features.archive} />
-            Hide archive link
+            <input name="features.archive" type="checkbox" checked={settings.features.archive} />
+            Show archive link
           </label>
           <label class="checkbox-row">
             <input name="features.folderName" type="checkbox" checked={settings.features.folderName} />
@@ -646,6 +739,8 @@
         </button>
         {#if status === 'saving'}
           <span class="settings-help">Committing changes to site.config.json…</span>
+        {:else if formDirty}
+          <span class="settings-help">Unsaved changes</span>
         {:else if activePresetId === 'custom'}
           <span class="settings-help">Using a custom palette</span>
         {/if}
