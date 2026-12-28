@@ -1947,8 +1947,8 @@
     '锁定': true,
     private: true
   };
-  var TRUTHY_LOCK_RE = /^(yes|true|1|on)$/i;
-  var FALSY_LOCK_RE = /^(no|false|0|off)$/i;
+  var TRUTHY_LOCK_RE = /^(yes|true|1|on|是)$/i;
+  var FALSY_LOCK_RE = /^(no|false|0|off|否)$/i;
   var BARE_DELIM_RE = /^\s*:?-{3,}:?\s*$/;
 
   function invalidLockError(noteLabel) {
@@ -2124,13 +2124,14 @@
       var li = 0;
       while (li < lines.length) {
         var line = lines[li];
-        var fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+        var fm = line.match(/^\s*(`{3,}|~{3,})/);
         if (fm) {
+          var fRest = line.slice(fm[0].length);
           if (!inFence) {
             inFence = true;
             fenceChar = fm[1].charAt(0);
             fenceLen = fm[1].length;
-          } else if (fm[1].charAt(0) === fenceChar && fm[1].length >= fenceLen && fm[2].trim() === '') {
+          } else if (fm[1].charAt(0) === fenceChar && fm[1].length >= fenceLen && /^\s*$/.test(fRest)) {
             inFence = false;
           }
           li += 1;

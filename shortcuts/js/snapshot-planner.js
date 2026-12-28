@@ -21,9 +21,15 @@
     qr: true,
     settings: true,
     'feed-xml': true,
+    'feed.xml': true,
     'rss-xml': true,
+    'rss.xml': true,
+    'atom.xml': true,
+    '404.html': true,
     'robots-txt': true,
-    'sitemap-xml': true
+    'robots.txt': true,
+    'sitemap-xml': true,
+    'sitemap.xml': true
   };
 
   var MANAGED_IMG_RE = /^[0-9a-f]{32}\.(?:jpe?g|png|gif|webp)$/i;
@@ -398,13 +404,14 @@
       var i = 0;
       while (i < lines.length) {
         var line = lines[i];
-        var fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+        var fm = line.match(/^\s*(`{3,}|~{3,})/);
         if (fm) {
+          var fRest = line.slice(fm[0].length);
           if (!inFence) {
             inFence = true;
             fenceChar = fm[1].charAt(0);
             fenceLen = fm[1].length;
-          } else if (fm[1].charAt(0) === fenceChar && fm[1].length >= fenceLen && fm[2].trim() === '') {
+          } else if (fm[1].charAt(0) === fenceChar && fm[1].length >= fenceLen && /^\s*$/.test(fRest)) {
             inFence = false;
           }
           i += 1;
@@ -464,8 +471,8 @@
     '锁定': true,
     private: true
   };
-  var TRUTHY_LOCK_RE = /^(yes|true|1|on)$/i;
-  var FALSY_LOCK_RE = /^(no|false|0|off)$/i;
+  var TRUTHY_LOCK_RE = /^(yes|true|1|on|是)$/i;
+  var FALSY_LOCK_RE = /^(no|false|0|off|否)$/i;
   var BARE_DELIM_RE = /^\s*:?-{3,}:?\s*$/;
 
   function invalidLockError(noteLabel) {
@@ -578,13 +585,14 @@
       var li = 0;
       while (li < lines.length) {
         var line = lines[li];
-        var fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+        var fm = line.match(/^\s*(`{3,}|~{3,})/);
         if (fm) {
+          var fRest = line.slice(fm[0].length);
           if (!inFence) {
             inFence = true;
             fenceChar = fm[1].charAt(0);
             fenceLen = fm[1].length;
-          } else if (fm[1].charAt(0) === fenceChar && fm[1].length >= fenceLen && fm[2].trim() === '') {
+          } else if (fm[1].charAt(0) === fenceChar && fm[1].length >= fenceLen && /^\s*$/.test(fRest)) {
             inFence = false;
           }
           li += 1;
@@ -926,9 +934,24 @@
       }
     }
 
+    var repoPrivateFlag = '0';
+    if (input.repoMetaB64) {
+      var repoMetaRaw = base64ToUtf8(input.repoMetaB64);
+      if (repoMetaRaw.trim()) {
+        var repoMeta = JSON.parse(repoMetaRaw);
+        var vis = String((repoMeta && repoMeta.visibility) || '').trim().toLowerCase();
+        var privVal = repoMeta && repoMeta.private;
+        var privText = String(privVal === undefined || privVal === null ? '' : privVal).trim();
+        if (privVal === true || privVal === 1 || /^(true|1|yes|是)$/i.test(privText) || vis === 'private' || vis === 'internal') {
+          repoPrivateFlag = '1';
+        }
+      }
+    }
+
     return {
       ok: true,
       okFlag: '1',
+      repoPrivateFlag: repoPrivateFlag,
       publicNotesSha: publicNotesSha,
       noteRoutesSha: noteRoutesSha,
       treeIndexB64: utf8ToBase64(JSON.stringify({
@@ -1040,7 +1063,6 @@
         var sec = prevSnapshot.sections[ps];
         if (!sec || !sec.name) continue;
         var sKey = normalizeFolderKey(sec.name);
-        prevKnownSections[sKey] = true;
         if (sec.id) prevSectionIdByKey[sKey] = sec.id;
         var sNotes = Array.isArray(sec.notes) ? sec.notes : [];
         var visibleInPrev = 0;
@@ -1063,6 +1085,7 @@
           prevCreatedMap[pCreated].push(rec);
         }
         if (visibleInPrev > 0) {
+          prevKnownSections[sKey] = true;
           prevNonEmptySections.push({ key: sKey, name: sec.name });
         }
       }
@@ -1188,6 +1211,7 @@
     var sectionMap = Object.create(null);
     for (var sIdx = 0; sIdx < sectionKeys.length; sIdx += 1) {
       var key = sectionKeys[sIdx];
+      if (!notesBySectionKey[key] || notesBySectionKey[key].length === 0) continue;
       var secObj = {
         key: key,
         name: folderNameByKey[key],
@@ -1565,16 +1589,18 @@
       var secSlug = assertSafeSectionKey(normalizeFolderKey(sec.name), sec.name);
       for (var rn = 0; rn < sec.notes.length; rn += 1) {
         var note = sec.notes[rn];
-        if (isIndexName(note.name)) continue;
-        var rKey = routeKeyForNote(note);
-        var customSlug = extractCustomSlugFromBody(note.body, note.markdown);
-        var slug = customSlug || slugify(note.name);
-        var curRoute = '/' + secSlug + '/' + slug + '/';
-        var routeCmpKey = curRoute.normalize('NFC').toLocaleLowerCase();
+        var isSecIndex = isIndexName(note.name);
+        var routeForCheck = isSecIndex
+          ? ('/' + secSlug + '/')
+          : ('/' + secSlug + '/' + (extractCustomSlugFromBody(note.body, note.markdown) || slugify(note.name)) + '/');
+        var routeCmpKey = routeForCheck.normalize('NFC').toLocaleLowerCase();
         if (seenRoutesInBuild[routeCmpKey] !== undefined) {
-          throw new Error('Duplicate note URL ' + curRoute + ' in section "' + sec.name + '" between "' + seenRoutesInBuild[routeCmpKey] + '" and "' + note.name + '". Rename one note or set a custom slug in a name | value table.');
+          throw new Error('Duplicate note URL ' + routeForCheck + ' in section "' + sec.name + '" between "' + seenRoutesInBuild[routeCmpKey] + '" and "' + note.name + '". Rename one note or set a custom slug in a name | value table.');
         }
         seenRoutesInBuild[routeCmpKey] = note.name;
+        if (isSecIndex) continue;
+        var rKey = routeKeyForNote(note);
+        var curRoute = routeForCheck;
         var prevRec = nextRouteNotes[rKey];
         var aliasSet = Object.create(null);
         var aliases = prevRec && Array.isArray(prevRec.aliases) ? prevRec.aliases : [];

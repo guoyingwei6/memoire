@@ -72,8 +72,8 @@ function rawPasswordCell(value) {
 /** @param {string} value */
 export function parseBooleanProperty(value) {
   const normalized = plainCell(value).toLocaleLowerCase();
-  if (['yes', 'true', '1', 'on'].includes(normalized)) return true;
-  if (['no', 'false', '0', 'off'].includes(normalized)) return false;
+  if (['yes', 'true', '1', 'on', '是'].includes(normalized)) return true;
+  if (['no', 'false', '0', 'off', '否'].includes(normalized)) return false;
   return null;
 }
 

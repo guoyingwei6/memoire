@@ -143,13 +143,23 @@ if @repoFullNameLen == 0 {
     }
     stop()
 }
+@repoMetaText = "{@repoMetaRaw}"
+@repoMetaB64 = base64Encode(@repoMetaText, "None")
+@repoVisRaw = "{@repoMetaDict['visibility']}"
+@repoVisTrim = trimWhitespace(@repoVisRaw)
+@repoVisLower = lowercase(@repoVisTrim)
 @repoPrivateRaw = "{@repoMetaDict['private']}"
-@repoPrivateLower = lowercase(@repoPrivateRaw)
+@repoPrivateTrim = trimWhitespace(@repoPrivateRaw)
+@repoPrivateLower = lowercase(@repoPrivateTrim)
 @isRepoPrivate = "0"
-if @repoPrivateLower == "true" {
+if @repoVisLower == "private" {
     @isRepoPrivate = "1"
 }
-if @repoPrivateRaw == "1" {
+if @repoVisLower == "internal" {
+    @isRepoPrivate = "1"
+}
+@repoPrivateBoolMatch = matchText('^(true|1|yes|是)$', @repoPrivateLower, false)
+if @repoPrivateBoolMatch {
     @isRepoPrivate = "1"
 }
 
@@ -196,7 +206,7 @@ if @baseTreeLen == 0 {
 @remoteTreeText = "{@remoteTreeRaw}"
 @remoteTreeB64 = base64Encode(@remoteTreeText, "None")
 
-@idxPayload = "{@lb}{@dq}mode{@dq}:{@dq}index_tree{@dq},{@dq}remoteTreeB64{@dq}:{@dq}{@remoteTreeB64}{@dq}{@rb}"
+@idxPayload = "{@lb}{@dq}mode{@dq}:{@dq}index_tree{@dq},{@dq}remoteTreeB64{@dq}:{@dq}{@remoteTreeB64}{@dq},{@dq}repoMetaB64{@dq}:{@dq}{@repoMetaB64}{@dq}{@rb}"
 @idxPayloadB64 = base64Encode(@idxPayload, "None")
 @idxHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@idxPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__SNAPSHOT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
 @idxHtmlB64 = base64Encode(@idxHtml, "None")
@@ -212,6 +222,10 @@ if @idxOkStr != "1" {
     stop()
 }
 
+@idxRepoPriv = "{@idxRes['repoPrivateFlag']}"
+if @idxRepoPriv == "1" {
+    @isRepoPrivate = "1"
+}
 @publicNotesSha = "{@idxRes['publicNotesSha']}"
 @noteRoutesSha = "{@idxRes['noteRoutesSha']}"
 @treeIndexB64 = "{@idxRes['treeIndexB64']}"
