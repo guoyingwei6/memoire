@@ -79,14 +79,3 @@ These are static-site features and can be added directly in SvelteKit when their
 - automatic remote deletion reconciliation.
 
 These are not presented as GitHub-only features. They should be added only when the extra dependency solves a real use case.
-
-## Known Montaigne documentation inconsistencies
-
-- Drafts are documented as a leading `_`; an older Changelog also mentions `[draft]`.
-- `showPostNavigation` and `showNoteNavigation` both appear; Memoire accepts both.
-- The default layout is described as both timeline and list; Memoire uses list.
-- Analytics is described as unavailable in an older FAQ but available in a later feature page.
-- Image limits are documented more specifically as 50 MB, while audio/video use 100 MB.
-- The live Apple Notes internal-link demo currently exposes raw `applenotes:` text instead of a working site link.
-
-The implementation follows the current, testable behavior where documentation conflicts.

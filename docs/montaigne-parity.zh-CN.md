@@ -79,14 +79,3 @@ iOS Notes API 会公开笔记直属的 FolderEntity，但不会公开父文件�
 - 自动对账并删除远端文件。
 
 这些功能不会被描述为“仅靠 GitHub 即可实现”。只有当额外依赖确实解决实际需求时才应加入。
-
-## 已知的 Montaigne 文档不一致
-
-- 草稿的当前说明是标题以 `_` 开头；较早的 Changelog 还提到过 `[draft]`。
-- 文档中同时出现 `showPostNavigation` 和 `showNoteNavigation`；Memoire 两者都接受。
-- 默认布局既被描述为 Timeline，也被描述为 List；Memoire 使用 List。
-- 较早 FAQ 称不支持 Analytics，后来的 Feature 页面则称已支持。
-- 图片限制被更具体地写为 50 MB，而音频和视频为 100 MB。
-- 当前在线 Apple Notes 内部链接 Demo 会暴露原始 `applenotes:` 文本，而不是可用的网站链接。
-
-文档相互冲突时，实现以当前可测试的行为为准。
