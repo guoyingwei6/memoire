@@ -50,12 +50,12 @@ Cloudflare Pages 直接监听 `<your-username>/memoire` 的 `main` 分支；成�
 
 ### 可选 GitHub Pages 工作流
 
-`.github/workflows/pages.yml` 为**公开仓库**（不含密码锁笔记或 `_` 草稿）提供可选的 GitHub Pages 静态部署（GitHub Pages 不运行 `static/_worker.js`，因此 `/settings/` 会显示静态托管引导卡片而非可编辑表单）：
+`.github/workflows/pages.yml` 为**公开仓库**（不含密码锁笔记或 `_` 草稿）提供可选的 GitHub Pages 静态部署（GitHub Pages 不运行 `static/_worker.js`，因此 `/settings/` 会进入只读交互预览模式，支持实时试调配色并一键复制 `site.config.json`）：
 
 1. 打开 `Settings -> Pages -> Build and deployment -> Source: GitHub Actions`。
 2. 打开 `Settings -> Secrets and variables -> Actions -> Variables`，添加 `ENABLE_GITHUB_PAGES=true`。
 3. 打开 `Actions -> Deploy GitHub Pages`，手动点击一次 `Run workflow`（或向 `main` 推送一次提交）。
-4. GitHub Pages 上的 `/settings/` 会显示静态托管引导卡片，因此请直接在 Git 中修改 `site.config.json`。
+4. GitHub Pages 上的 `/settings/` 会进入只读交互预览模式（可在线试调配色并一键复制 `site.config.json` 提交到 Git；浏览器直接写回仓库需使用 Cloudflare Pages）。
 
 每次推送到 `main`（或手动触发 `workflow_dispatch`）时，工作流会在 CI 工作区自动配置项目或用户 Pages 的 `site.domain` 与 `BASE_PATH`，携带 `MEMOIRE_REPO_PRIVATE` 运行 `pnpm verify` 并发布 `build/`。
 
@@ -92,7 +92,7 @@ SvelteKit 会为这些构建产物使用包含内容哈希的文件名，其中�
 
 点击页脚中的**作者名**（蒙田风格的隐蔽入口）即可进入 `/settings/`。它通过 `/api/settings` 的 Cloudflare Pages Function，只将设置保存到所配置分支上的 `site.config.json`。
 
-当 `/api/settings/session` 返回 HTTP `404`、`405` 或非 JSON 响应（例如不运行 `static/_worker.js` 的 GitHub Pages）时，`/settings/` 会显示静态托管引导卡片，说明浏览器在线编辑依赖 Cloudflare Pages（需配置 `GITHUB_REPOSITORY`、`GITHUB_TOKEN` 与 `SETTINGS_PASSWORD`），并提示直接通过 Git 修改 `site.config.json`。
+当 `/api/settings/session` 返回 HTTP `404`、`405` 或非 JSON 响应（例如不运行 `static/_worker.js` 的 GitHub Pages）时，`/settings/` 会进入只读交互预览模式：访客可实时体验 5 套配色预设、取色器、对比度提示与显示开关，并点击 `Copy site.config.json` 一键复制配置提交至 Git。浏览器直接写回仓库仍依赖 Cloudflare Pages（需配置 `GITHUB_REPOSITORY`、`GITHUB_TOKEN` 与 `SETTINGS_PASSWORD`）。
 
 保存时必须配置 `GITHUB_REPOSITORY`、`GITHUB_TOKEN` 以及以 `SETTINGS_PASSWORD` 存储在 Cloudflare 中的管理员密码。成功登录后，Worker 会创建一个有效期为八小时、经 HMAC 签名并带有 `HttpOnly`、`Secure`、`SameSite=Strict` 属性的 Cookie（`memoire_settings_session`）。配置的密码不会存储在浏览器、`site.config.json` 或静态站点构建产物中。在会话过期前，保存操作会使用已签名会话，不会再次要求输入密码。
 

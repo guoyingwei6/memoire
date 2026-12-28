@@ -64,7 +64,7 @@ After the first deploy, replace `https://example.com` with your real domain (`si
 1. Open `Settings -> Pages -> Build and deployment -> Source: GitHub Actions`.
 2. Open `Settings -> Secrets and variables -> Actions -> Variables` and add `ENABLE_GITHUB_PAGES=true`.
 3. Open `Actions -> Deploy GitHub Pages` and click `Run workflow` once (or push a commit to `main`).
-4. `/settings/` displays a static-host guidance card on GitHub Pages, so edit `site.config.json` directly in Git.
+4. On GitHub Pages, `/settings/` opens in read-only interactive preview mode (test presets/colors live and copy `site.config.json` to commit in Git; direct browser saving requires Cloudflare Pages).
 
 See [Cloudflare Pages deployment](./docs/cloudflare-pages.md) for details.
 

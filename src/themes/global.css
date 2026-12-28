@@ -1492,6 +1492,20 @@ a.section-list-item:focus-visible {
   text-wrap: pretty;
 }
 
+.settings-preview-banner {
+  max-width: 48rem;
+  margin: 0 0 1.5rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--divider);
+  border-inline-start: 3px solid var(--accent-ink);
+  border-radius: 0.3rem;
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 0.9rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
 .settings-login {
   max-width: 24rem;
   margin-top: 2rem;

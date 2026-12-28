@@ -119,7 +119,9 @@
   const loginEndpoint = `${base}/api/settings/login`;
   const sessionEndpoint = `${base}/api/settings/session`;
 
-  let authState = $state<'checking' | 'login' | 'authenticated' | 'unavailable'>('checking');
+  let authState = $state<'checking' | 'login' | 'authenticated' | 'preview'>('checking');
+  const canInteract = $derived(authState === 'authenticated' || authState === 'preview');
+  const isPreviewOnly = $derived(authState === 'preview');
   let loginStatus = $state<'idle' | 'checking' | 'submitting' | 'error'>('idle');
   let loginMessage = $state('');
   let status = $state<'idle' | 'saving' | 'success' | 'error'>('idle');
@@ -187,7 +189,7 @@
   let previewActive = false;
 
   $effect(() => {
-    if (typeof document === 'undefined' || authState !== 'authenticated') return;
+    if (typeof document === 'undefined' || !canInteract) return;
 
     const root = document.documentElement;
     const frame = document.querySelector<HTMLElement>('.site-frame');
@@ -222,7 +224,7 @@
   });
 
   $effect(() => {
-    if (typeof document === 'undefined' || authState !== 'authenticated' || !previewActive) return;
+    if (typeof document === 'undefined' || !canInteract || !previewActive) return;
 
     const trimmedBg = bgColor.trim();
     const entries: Array<[string, string]> = [
@@ -286,7 +288,7 @@
         credentials: 'same-origin'
       });
       if (response.status === 404 || response.status === 405 || !isJsonResponse(response)) {
-        authState = 'unavailable';
+        authState = 'preview';
         loginStatus = 'idle';
         return;
       }
@@ -344,14 +346,138 @@
     }
   };
 
+  const buildPreviewConfigJson = (form: HTMLFormElement): string => {
+    const formData = new FormData(form);
+    const optionalText = (name: string) => {
+      const value = String(formData.get(name) || '').trim();
+      if (value.length > 500) throw new Error(`${name} must be 500 characters or fewer.`);
+      return value;
+    };
+    const requiredText = (name: string) => {
+      const value = optionalText(name);
+      if (!value) throw new Error(`${name} is required.`);
+      return value;
+    };
+    const validateHttpsUrl = (value: string, name: string, disallowQueryHash = false) => {
+      let url: URL;
+      try {
+        url = new URL(value);
+      } catch {
+        throw new Error(`${name} must be a complete https URL.`);
+      }
+      if (
+        url.protocol !== 'https:'
+        || url.username
+        || url.password
+        || (disallowQueryHash && (url.search || url.hash))
+      ) {
+        throw new Error(
+          disallowQueryHash
+            ? `${name} must be an https URL without credentials, query, or hash.`
+            : `${name} must be an https URL without credentials.`
+        );
+      }
+      if (disallowQueryHash) {
+        const pathname = url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '');
+        return `${url.origin}${pathname}`;
+      }
+      return url.href.replace(/\/$/, '');
+    };
+    const optionalHttpsUrl = (name: string) => {
+      const value = optionalText(name);
+      return value ? validateHttpsUrl(value, name) : '';
+    };
+    const optionalProfile = (name: string, pattern: RegExp) => {
+      const value = optionalText(name);
+      if (!value) return '';
+      if (/^https:\/\//i.test(value)) return validateHttpsUrl(value, name);
+      if (/^[a-z][a-z\d+.-]*:/i.test(value) || value.includes('/')) {
+        throw new Error(`${name} must be a username or complete https URL.`);
+      }
+      const username = value.replace(/^@/, '');
+      if (!pattern.test(username)) throw new Error(`${name} contains an invalid username.`);
+      return value;
+    };
+    const optionalEmail = (name: string) => {
+      const value = optionalText(name).replace(/^mailto:/i, '');
+      if (!value) return '';
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+        throw new Error(`${name} must be a valid public email address.`);
+      }
+      return value;
+    };
+    const hexColor = (name: string, label: string) => {
+      const value = requiredText(name);
+      if (!validHexRegex.test(value)) {
+        throw new Error(`${label} must be a 3, 4, 6, or 8 digit hex color.`);
+      }
+      return value;
+    };
+    const lang = optionalText('site.lang');
+    if (lang && !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(lang)) {
+      throw new Error('site.lang must be a valid BCP 47 language tag.');
+    }
+
+    const nextConfig = {
+      site: {
+        title: requiredText('site.title'),
+        author: requiredText('site.author'),
+        description: requiredText('site.description'),
+        domain: validateHttpsUrl(requiredText('site.domain'), 'Site domain', true),
+        logoEmoji: requiredText('site.logoEmoji'),
+        ...(lang ? { lang } : {}),
+        rtl: formData.has('site.rtl')
+      },
+      social: {
+        twitter: optionalProfile('social.twitter', /^[A-Za-z\d_]{1,15}$/),
+        instagram: optionalProfile('social.instagram', /^[A-Za-z\d._]{1,30}$/),
+        github: optionalProfile('social.github', /^(?!-)[A-Za-z\d-]{1,39}(?<!-)$/),
+        youtube: optionalHttpsUrl('social.youtube'),
+        mastodon: optionalHttpsUrl('social.mastodon'),
+        email: optionalEmail('social.email')
+      },
+      colors: {
+        background: hexColor('colors.background', 'Background color'),
+        text: hexColor('colors.text', 'Text color'),
+        secondary: hexColor('colors.secondary', 'Secondary text color'),
+        link: hexColor('colors.link', 'Link color')
+      },
+      navigation: settings.navigation.map(({ icon, label, href }) => ({ icon, label, href })),
+      features: {
+        qrCode: formData.has('features.qrCode'),
+        tags: formData.has('features.tags'),
+        archive: formData.has('features.archive'),
+        previousNext: formData.has('features.previousNext'),
+        footer: formData.has('features.footer'),
+        metadata: formData.has('features.metadata'),
+        folderName: formData.has('features.folderName')
+      }
+    };
+    return `${JSON.stringify(nextConfig, null, 2)}\n`;
+  };
+
   const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault();
     const form = event.currentTarget;
     if (!(form instanceof HTMLFormElement)) return;
 
+    const submittedVersion = editVersion;
+    if (isPreviewOnly) {
+      try {
+        const jsonText = buildPreviewConfigJson(form);
+        await navigator.clipboard.writeText(jsonText);
+        status = 'success';
+        message = 'Copied site.config.json to clipboard.';
+        if (editVersion === submittedVersion) formDirty = false;
+      } catch (error) {
+        status = 'error';
+        message = error instanceof Error ? error.message : 'Unable to copy site.config.json.';
+      }
+      return;
+    }
+
     status = 'saving';
     message = 'Saving settings…';
-    const submittedVersion = editVersion;
 
     try {
       const response = await fetch(saveEndpoint, {
@@ -398,18 +524,6 @@
     <section class="settings-checking" aria-live="polite">
       <p class="settings-note">Checking settings availability…</p>
     </section>
-  {:else if authState === 'unavailable'}
-    <section class="settings-unavailable" aria-labelledby="settings-unavailable-title">
-      <h2 id="settings-unavailable-title">Settings editor unavailable on this host</h2>
-      <p class="settings-note">
-        Editing at <code>/settings/</code> requires Cloudflare Pages with <code>_worker.js</code>
-        and the <code>GITHUB_REPOSITORY</code>, <code>GITHUB_TOKEN</code>, and
-        <code>SETTINGS_PASSWORD</code> environment variables configured.
-      </p>
-      <p class="settings-help">
-        On static hosts such as GitHub Pages, edit <code>site.config.json</code> directly and rebuild the site.
-      </p>
-    </section>
   {:else if authState === 'login'}
     <section class="settings-login" aria-labelledby="settings-login-title">
       <h2 id="settings-login-title">Admin sign in</h2>
@@ -452,16 +566,25 @@
         {/if}
       </div>
     {/if}
-    <p class="settings-note">
-      Site-level settings are committed to <code>site.config.json</code> on the <code>main</code> branch;
-      Cloudflare Pages deploys the updated site automatically after commit.
-      Apple Notes index tables remain responsible for navigation and content structure.
-    </p>
+    {#if isPreviewOnly}
+      <div class="settings-preview-banner" role="note">
+        <strong>Interactive preview (read-only on static hosts)</strong> — Try the 5 color presets,
+        pickers, contrast check, and display switches live on this page. Direct browser saving
+        requires Cloudflare Pages (<code>_worker.js</code> + secrets); on GitHub Pages, copy the
+        generated <code>site.config.json</code> below and commit it to Git.
+      </div>
+    {:else}
+      <p class="settings-note">
+        Site-level settings are committed to <code>site.config.json</code> on the <code>main</code> branch;
+        Cloudflare Pages deploys the updated site automatically after commit.
+        Apple Notes index tables remain responsible for navigation and content structure.
+      </p>
+    {/if}
 
     <form
       class="settings-form"
-      method="post"
-      action={saveEndpoint}
+      method={isPreviewOnly ? undefined : 'post'}
+      action={isPreviewOnly ? undefined : saveEndpoint}
       onsubmit={handleSubmit}
       oninput={markDirty}
       onchange={markDirty}
@@ -684,7 +807,7 @@
 
         <div class="settings-live-preview" aria-label="Live palette preview">
           <p class="preview-title">Sample heading</p>
-          <p class="preview-meta">2026-12-27 · Preview only — save to commit to site.config.json</p>
+          <p class="preview-meta">2026-12-27 · Preview only — save or copy to site.config.json</p>
           <p class="preview-body">
             Reading preview with <code class="preview-code">inline code</code> and
             <a class="preview-link" href="#preview" onclick={(e) => e.preventDefault()}>accented links</a>.
@@ -735,9 +858,15 @@
 
       <div class="settings-actions">
         <button type="submit" disabled={status === 'saving'}>
-          {status === 'saving' ? 'Saving…' : 'Save settings'}
+          {isPreviewOnly ? 'Copy site.config.json' : status === 'saving' ? 'Saving…' : 'Save settings'}
         </button>
-        {#if status === 'saving'}
+        {#if isPreviewOnly}
+          {#if formDirty}
+            <span class="settings-help">Previewing changes in this tab</span>
+          {:else}
+            <span class="settings-help">Online saving requires Cloudflare Pages</span>
+          {/if}
+        {:else if status === 'saving'}
           <span class="settings-help">Committing changes to site.config.json…</span>
         {:else if formDirty}
           <span class="settings-help">Unsaved changes</span>

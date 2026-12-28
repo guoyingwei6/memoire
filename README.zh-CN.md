@@ -64,7 +64,7 @@ Root directory: repository root
 1. 打开 `Settings -> Pages -> Build and deployment -> Source: GitHub Actions`。
 2. 打开 `Settings -> Secrets and variables -> Actions -> Variables`，添加 `ENABLE_GITHUB_PAGES=true`。
 3. 打开 `Actions -> Deploy GitHub Pages`，手动点击一次 `Run workflow`（或向 `main` 推送一次提交）。
-4. GitHub Pages 上的 `/settings/` 会显示静态托管引导卡片，因此请直接在 Git 中修改 `site.config.json`。
+4. GitHub Pages 上的 `/settings/` 会进入只读交互预览模式（可在线试调配色并一键复制 `site.config.json` 提交到 Git；浏览器直接写回仓库需使用 Cloudflare Pages）。
 
 详情见 [Cloudflare Pages 部署](./docs/cloudflare-pages.zh-CN.md)。
 
