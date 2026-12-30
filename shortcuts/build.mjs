@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +10,79 @@ const distDir = path.join(__dirname, 'dist');
 const jsDir = path.join(__dirname, 'js');
 const cherriSrcPath = path.join(__dirname, 'memoire-sync.cherri');
 const generatedCherriPath = path.join(distDir, 'memoire-sync.generated.cherri');
-const unsignedShortcutPath = path.join(distDir, 'Memoire-Sync.unsigned.shortcut');
-const signedShortcutPath = path.join(distDir, 'Memoire-Sync.shortcut');
+
+const UUID_V4_RE = /^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/i;
+const PRIVACY_UUID_REQUIRED_ACTIONS = new Set([
+	'is.workflow.actions.filter.notes',
+	'is.workflow.actions.documentpicker.open',
+	'is.workflow.actions.documentpicker.save',
+	'is.workflow.actions.downloadurl',
+	'is.workflow.actions.getwebpagecontents',
+	'is.workflow.actions.notification'
+]);
+
+function deterministicUuid(seed) {
+	const hex = crypto.createHash('md5').update(seed).digest('hex').toUpperCase();
+	const variant = ((Number.parseInt(hex[16], 16) & 0x3) | 0x8).toString(16).toUpperCase();
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+function assignDeterministicUUIDs(actions) {
+	const identOrdinal = new Map();
+	const uuidRemap = new Map();
+	const groupRemap = new Map();
+	let groupOrd = 0;
+
+	for (const act of actions) {
+		const ident = act.WFWorkflowActionIdentifier;
+		const params = (act.WFWorkflowActionParameters ||= {});
+		const ord = identOrdinal.get(ident) || 0;
+		identOrdinal.set(ident, ord + 1);
+
+		if (typeof params.GroupingIdentifier === 'string' && params.GroupingIdentifier) {
+			let detGroup = groupRemap.get(params.GroupingIdentifier);
+			if (!detGroup) {
+				detGroup = deterministicUuid(`memoire-sync:group:${groupOrd++}`);
+				groupRemap.set(params.GroupingIdentifier, detGroup);
+			}
+			params.GroupingIdentifier = detGroup;
+		}
+
+		const hasUuid = typeof params.UUID === 'string' && params.UUID.length > 0;
+		if (hasUuid || PRIVACY_UUID_REQUIRED_ACTIONS.has(ident)) {
+			const detUuid = deterministicUuid(`memoire-sync:action:${ident}:${ord}`);
+			if (hasUuid) {
+				if (uuidRemap.has(params.UUID)) {
+					throw new Error(`Duplicate raw action UUID ${params.UUID} on ${ident}.`);
+				}
+				uuidRemap.set(params.UUID, detUuid);
+			}
+			params.UUID = detUuid;
+		}
+	}
+
+	const rewriteOutputUUIDs = (node, actionIndex) => {
+		if (!node || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const item of node) rewriteOutputUUIDs(item, actionIndex);
+			return;
+		}
+		if (typeof node.OutputUUID === 'string') {
+			const mapped = uuidRemap.get(node.OutputUUID);
+			if (!mapped) {
+				throw new Error(`Action ${actionIndex} references unmapped OutputUUID ${node.OutputUUID}.`);
+			}
+			node.OutputUUID = mapped;
+		}
+		for (const val of Object.values(node)) {
+			rewriteOutputUUIDs(val, actionIndex);
+		}
+	};
+
+	for (let i = 0; i < actions.length; i++) {
+		rewriteOutputUUIDs(actions[i].WFWorkflowActionParameters, i);
+	}
+}
 
 const cherriBin = process.env.CHERRI_BIN || path.join(os.homedir(), '.local', 'bin', 'cherri');
 const plutilBin = '/usr/bin/plutil';
@@ -462,7 +534,16 @@ function validateActions(actions) {
 			}
 		}
 
+		if (PRIVACY_UUID_REQUIRED_ACTIONS.has(ident)) {
+			if (typeof params.UUID !== 'string' || !UUID_V4_RE.test(params.UUID)) {
+				throw new Error(`Privacy-scoped action ${ident} at index ${i} must have a valid UUID v4.`);
+			}
+		}
+
 		if (params.UUID && typeof params.UUID === 'string') {
+			if (seenUUIDs.has(params.UUID)) {
+				throw new Error(`Duplicate action UUID ${params.UUID} at index ${i}.`);
+			}
 			seenUUIDs.add(params.UUID);
 		}
 	}
@@ -479,11 +560,11 @@ function validateActions(actions) {
 	if (blobCacheOpenCount !== 1) {
 		throw new Error(`Expected exactly 1 documentpicker.open blob cache action, got ${blobCacheOpenCount}.`);
 	}
-	if (cacheSaveCount !== 3) {
-		throw new Error(`Expected exactly 3 documentpicker.save cache actions, got ${cacheSaveCount}.`);
+	if (cacheSaveCount !== 1) {
+		throw new Error(`Expected exactly 1 documentpicker.save cache action, got ${cacheSaveCount}.`);
 	}
-	if (blobCacheSaveCount !== 6) {
-		throw new Error(`Expected exactly 6 documentpicker.save blob cache actions, got ${blobCacheSaveCount}.`);
+	if (blobCacheSaveCount !== 3) {
+		throw new Error(`Expected exactly 3 documentpicker.save blob cache actions, got ${blobCacheSaveCount}.`);
 	}
 	if (dataImageStripCount !== 2) {
 		throw new Error(`Expected exactly 2 data:image/ strip replaceText actions, got ${dataImageStripCount}.`);
@@ -691,10 +772,11 @@ function patchWorkflow(workflow, localInputs, mergedConfig) {
 
 	const rawMinVer = localInputs.minClientVersion;
 	const parsedMinVer = rawMinVer ? Number.parseInt(String(rawMinVer), 10) : 2025;
-	const minVer = Number.isFinite(parsedMinVer) && parsedMinVer > 0 ? parsedMinVer : 2025;
+	const minVer = Number.isFinite(parsedMinVer) && parsedMinVer >= 2025 ? parsedMinVer : 2025;
 	workflow.WFWorkflowMinimumClientVersion = minVer;
 	workflow.WFWorkflowMinimumClientVersionString = String(minVer);
 
+	assignDeterministicUUIDs(workflow.WFWorkflowActions);
 	validateActions(workflow.WFWorkflowActions);
 
 	return {
