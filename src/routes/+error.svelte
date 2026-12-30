@@ -21,6 +21,10 @@
 <h1>{heading}</h1>
 <p>{description}</p>
 <p class="error-actions">
+  {#if page.status !== 404}
+    <button type="button" class="error-reload" onclick={() => window.location.reload()}>Reload page</button>
+    <span aria-hidden="true">·</span>
+  {/if}
   <a class="error-home" href={`${base}/`}>Return home</a>
   <span aria-hidden="true">·</span>
   <a class="error-home" href={`${base}/search/`}>Search notes</a>

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
-import { normalizeFolderKey } from '../../src/lib/sync/index-allowlist.js';
+import { extractAllowedSectionSlugs, normalizeFolderKey } from '../../src/lib/sync/index-allowlist.js';
 import {
   normalizePropertyName,
   parseBooleanProperty,
@@ -33,6 +33,7 @@ const clean = args.get('clean') === 'true';
 const ifExists = args.get('if-exists') === 'true';
 const manifestPath = resolve(contentDir, PUBLISH_MANIFEST_PATH);
 const reconcilePath = resolve(contentDir, '.moire-reconcile.json');
+const contentMediaDir = resolve(contentDir, 'media');
 if (!existsSync(input)) {
   if (ifExists) {
     console.log(JSON.stringify({ input, skipped: true, reason: 'input does not exist' }, null, 2));
@@ -48,20 +49,6 @@ if (siteConfig?.site?.domain === 'https://example.com') {
 const noteRoutesTable = existsSync(routesFile) ? safeReadJson(routesFile)?.notes ?? {} : {};
 const LOCK_KEYS = new Set(['password', '密码', 'locked', '锁定', 'private']);
 
-const RESERVED_SECTION_SLUGS = new Set([
-  'archive',
-  'feed-xml',
-  'qr',
-  'robots-txt',
-  'rss-xml',
-  'search',
-  'search-json',
-  'search.json',
-  'settings',
-  'sitemap-xml',
-  'tags'
-]);
-
 const folderKeys = new Map();
 for (const section of data.sections) {
   const key = normalizeFolderKey(section.name);
@@ -76,7 +63,9 @@ const rootIndexNote = (data.root?.notes ?? []).find((note) => normalizedTitle(no
 if (!rootIndexNote) {
   throw new Error('Missing required root "index" note in Apple Notes snapshot.');
 }
-const publicSectionInfo = extractPublicSectionSlugs(rootIndexNote.body, sectionSlugs);
+const publicSectionInfo = extractAllowedSectionSlugs(rootIndexNote.body, sectionSlugs, {
+  markdown: rootIndexNote.markdown
+});
 if (!publicSectionInfo.hasMenuTable || publicSectionInfo.allowed.size === 0) {
   throw new Error('Root index must contain exactly one valid menu table with at least one public section link.');
 }
@@ -131,8 +120,8 @@ for (const section of activeSections) {
   }
 }
 
-const previousManifest = existsSync(manifestPath)
-  ? JSON.parse(readFileSync(manifestPath, 'utf8'))
+const previousManifest = !clean && existsSync(manifestPath)
+  ? safeReadJson(manifestPath)
   : null;
 const generatedFiles = new Map();
 const report = {
@@ -152,15 +141,12 @@ if (clean && existsSync(contentDir)) {
   if (contentDir === resolvedRoot || contentDir === resolve('/') || resolvedRoot.startsWith(`${contentDir}${sep}`)) {
     throw new Error(`Refusing to clean unsafe content directory: ${contentDir}`);
   }
-  const managedPaths = new Set([
-    ...(previousManifest?.files ?? []).map((file) => resolve(contentDir, file.path))
-  ]);
-  for (const managedPath of managedPaths) {
-    if (!managedPath.startsWith(`${contentDir}${sep}`)) continue;
-    rmSync(managedPath, { force: true });
-  }
   for (const entry of readdirSync(contentDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'responsive-media') continue;
+    if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+      rmSync(resolve(contentDir, entry.name), { force: true });
+      continue;
+    }
+    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'responsive-media' || entry.name === 'media') continue;
     const target = resolve(contentDir, entry.name);
     if (!target.startsWith(`${contentDir}${sep}`)) {
       throw new Error(`Refusing to clean unsafe section directory: ${entry.name}`);
@@ -187,7 +173,7 @@ if (clean && existsSync(contentDir)) {
   }
 }
 mkdirSync(contentDir, { recursive: true });
-mkdirSync(resolve(contentDir, 'media'), { recursive: true });
+mkdirSync(contentMediaDir, { recursive: true });
 
 writeNote({
   note: rootIndexNote,
@@ -253,10 +239,12 @@ for (const section of data.sections) {
   }
 }
 
+pruneStaleMediaFiles(contentMediaDir, generatedFiles);
+
 const nextManifest = createPublishManifest(rootFingerprint(data.root), [...generatedFiles.values()]);
 const reconciliation = planPublishReconciliation(previousManifest, nextManifest);
-writeFileSync(manifestPath, `${JSON.stringify(nextManifest, null, 2)}\n`);
-writeFileSync(reconcilePath, `${JSON.stringify({
+atomicWriteFile(manifestPath, `${JSON.stringify(nextManifest, null, 2)}\n`);
+atomicWriteFile(reconcilePath, `${JSON.stringify({
   version: 1,
   previousManifest: previousManifest ? relative(process.cwd(), manifestPath) : null,
   nextManifest: relative(process.cwd(), manifestPath),
@@ -292,7 +280,10 @@ function writeNote({ note, sectionSlug, outputPath, isIndex, route, slug = '' })
   const sourceMarkdown = typeof note.markdown === 'string' && note.markdown.trim().length > 0
     ? resolveInternalNoteLinksInMarkdown(resolveMoireMediaInMarkdown(note.markdown, context))
     : htmlToMarkdown(note.body, context);
-  const rawMarkdown = normalizeMarkdownBody(sourceMarkdown, note.name).trim();
+  const linkedMarkdown = Array.isArray(note.noteLinks) && note.noteLinks.length
+    ? applyNativeNoteLinks(sourceMarkdown, note.noteLinks)
+    : sourceMarkdown;
+  const rawMarkdown = normalizeMarkdownBody(linkedMarkdown, note.name).trim();
   const attachmentMarkdown = attachmentsToMarkdown(note.attachments, context);
   const combinedMarkdown = [rawMarkdown, attachmentMarkdown].filter(Boolean).join('\n\n');
   const title = isIndex ? titleForIndex(sectionSlug, note.name) : note.name;
@@ -563,21 +554,146 @@ function resolveInternalNoteHref(href) {
   return '';
 }
 
+function protectCodeBlocksAndSpans(input, tokens) {
+  const makeToken = (value) => {
+    const token = `\u0000MOIRE_CODE_${tokens.length}\u0000`;
+    tokens.push(value);
+    return token;
+  };
+
+  // Protect fenced code blocks line-by-line (linear time, avoids regex backtracking)
+  const lines = String(input || '').split('\n');
+  const afterFences = [];
+  let fence = null;
+  let fenceBuffer = [];
+  for (const line of lines) {
+    const fenceMatch = line.match(/^[ \t]*(`{3,}|~{3,})/);
+    if (!fence) {
+      if (fenceMatch) {
+        fence = { marker: fenceMatch[1][0], length: fenceMatch[1].length };
+        fenceBuffer = [line];
+        continue;
+      }
+      afterFences.push(line);
+      continue;
+    }
+    fenceBuffer.push(line);
+    if (
+      fenceMatch
+      && fenceMatch[1][0] === fence.marker
+      && fenceMatch[1].length >= fence.length
+      && /^[ \t]*$/.test(line.slice(fenceMatch[0].length))
+    ) {
+      afterFences.push(makeToken(fenceBuffer.join('\n')));
+      fence = null;
+      fenceBuffer = [];
+    }
+  }
+  if (fenceBuffer.length) {
+    afterFences.push(makeToken(fenceBuffer.join('\n')));
+  }
+
+  // Protect inline code spans with equal-length backtick delimiters
+  return afterFences
+    .map((line) => replaceOutsideInlineCodeWithTokens(line, makeToken))
+    .join('\n');
+}
+
+function replaceOutsideInlineCodeWithTokens(line, makeToken) {
+  let output = '';
+  let plainStart = 0;
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== '`') {
+      index += 1;
+      continue;
+    }
+    let backslashes = 0;
+    for (let cursor = index - 1; cursor >= 0 && line[cursor] === '\\'; cursor -= 1) backslashes += 1;
+    if (backslashes % 2 === 1) {
+      index += 1;
+      continue;
+    }
+    let tickEnd = index;
+    while (tickEnd < line.length && line[tickEnd] === '`') tickEnd += 1;
+    const tickCount = tickEnd - index;
+    let closeStart = tickEnd;
+    let found = -1;
+    while (closeStart < line.length) {
+      if (line[closeStart] !== '`') {
+        closeStart += 1;
+        continue;
+      }
+      let closeEnd = closeStart;
+      while (closeEnd < line.length && line[closeEnd] === '`') closeEnd += 1;
+      if (closeEnd - closeStart === tickCount) {
+        found = closeEnd;
+        break;
+      }
+      closeStart = closeEnd;
+    }
+    if (found === -1) {
+      index = tickEnd;
+      continue;
+    }
+    output += line.slice(plainStart, index);
+    output += makeToken(line.slice(index, found));
+    index = found;
+    plainStart = found;
+  }
+  output += line.slice(plainStart);
+  return output;
+}
+
+function restoreCodeBlocksAndSpans(text, tokens) {
+  if (!tokens.length) return String(text || '');
+  return String(text || '').replace(/\u0000MOIRE_CODE_(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] ?? '');
+}
+
 function applyNativeNoteLinks(markdown, noteLinks) {
-  let result = markdown;
+  const validLinks = [];
   for (const link of noteLinks) {
     const label = String(link?.displayText || '').trim();
     const targetId = String(link?.targetIdentifier || '').toLowerCase();
     if (!label || !targetId) continue;
     const targetRoute = publicRouteByUuid.get(targetId);
     if (!targetRoute) continue;
-    const escapedLabel = escapeRegExp(label);
-    result = result.replace(
-      new RegExp(`(?<!\\[)${escapedLabel}(?!\\]|\\()`, 'u'),
-      `[${label}](${targetRoute})`
-    );
+    validLinks.push({
+      pattern: new RegExp(`(?<!\\[)${escapeRegExp(label)}(?!\\]|\\()`, 'u'),
+      replacement: `[${label}](${targetRoute})`,
+      applied: false
+    });
   }
-  return result;
+  if (!validLinks.length) return markdown;
+  let fence = null;
+  return String(markdown || '')
+    .split(/\r?\n/)
+    .map((line) => {
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1][0];
+        const length = fenceMatch[1].length;
+        if (!fence) fence = { marker, length };
+        else if (fence.marker === marker && length >= fence.length && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
+          fence = null;
+        }
+        return line;
+      }
+      if (fence) return line;
+      return replaceOutsideInlineCode(line, (segment) => {
+        let next = segment;
+        for (const item of validLinks) {
+          if (item.applied) continue;
+          const replaced = next.replace(item.pattern, item.replacement);
+          if (replaced !== next) {
+            next = replaced;
+            item.applied = true;
+          }
+        }
+        return next;
+      });
+    })
+    .join('\n');
 }
 
 function htmlToMarkdown(html, context) {
@@ -591,6 +707,8 @@ function htmlToMarkdown(html, context) {
   text = text.replace(/<table\b[\s\S]*?<\/table>/gi, tableToMarkdown);
   text = convertMonoBlocks(text);
   text = convertInlineMono(text);
+  const codeTokens = [];
+  text = protectCodeBlocksAndSpans(text, codeTokens);
   text = text.replace(/<(h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, tag, body) => {
     const level = Number(tag.slice(1));
     const heading = inlineText(body);
@@ -618,7 +736,7 @@ function htmlToMarkdown(html, context) {
   text = text.replace(/[ \t]+\n/g, '\n');
   text = normalizeInlineMarkdownSyntax(text);
   text = text.replace(/\n{3,}/g, '\n\n');
-  return text;
+  return restoreCodeBlocksAndSpans(text, codeTokens);
 }
 
 function convertAnchorTags(html) {
@@ -701,11 +819,10 @@ function resolveMoireMediaInMarkdown(markdown, context) {
         if (!sourcePath.startsWith(`${mediaRoot}${sep}`) || !existsSync(sourcePath)) {
           throw new Error(`Missing externalized image referenced by snapshot: ${sourcePath}`);
         }
-        const targetPath = resolve(contentDir, 'media', filename);
-        const buffer = readFileSync(sourcePath);
-        writeManagedFile(targetPath, buffer, 'media');
+        const targetPath = resolve(contentMediaDir, filename);
+        const bytes = syncManagedMediaFile(sourcePath, targetPath);
         const href = relative(dirname(context.sourcePath), targetPath).replaceAll('\\', '/');
-        report.media.push({ noteId: context.noteId, href, bytes: buffer.length });
+        report.media.push({ noteId: context.noteId, href, bytes });
         return `![${alt}](${href}${titlePart || ''})`;
       });
     })
@@ -723,11 +840,10 @@ function imageTagToMarkdown(tag, context) {
     if (!existsSync(sourcePath)) {
       throw new Error(`Missing externalized image referenced by snapshot: ${sourcePath}`);
     }
-    const targetPath = resolve(contentDir, 'media', filename);
-    const buffer = readFileSync(sourcePath);
-    writeManagedFile(targetPath, buffer, 'media');
+    const targetPath = resolve(contentMediaDir, filename);
+    const bytes = syncManagedMediaFile(sourcePath, targetPath);
     const href = relative(dirname(context.sourcePath), targetPath).replaceAll('\\', '/');
-    report.media.push({ noteId: context.noteId, href, bytes: buffer.length });
+    report.media.push({ noteId: context.noteId, href, bytes });
     return formatMarkdownImage(alt, href, title);
   }
 
@@ -738,8 +854,8 @@ function imageTagToMarkdown(tag, context) {
   const normalizedBase64 = String(base64).replace(/\s+/g, '');
   const buffer = Buffer.from(normalizedBase64, 'base64');
   const ext = extensionForImage(mime, buffer);
-  const hash = createHash('sha1').update(buffer).digest('hex').slice(0, 32);
-  const filePath = resolve(contentDir, 'media', `${hash}.${ext}`);
+  const hash = createHash('md5').update(buffer).digest('hex');
+  const filePath = resolve(contentMediaDir, `${hash}.${ext}`);
   writeManagedFile(filePath, buffer, 'media');
   const href = relative(dirname(context.sourcePath), filePath).replaceAll('\\', '/');
   report.media.push({ noteId: context.noteId, href, bytes: buffer.length });
@@ -768,14 +884,15 @@ function orderAttachmentsByCreation(attachments) {
 }
 
 function attachmentToMarkdown(attachment, context) {
-  let buffer;
+  let sourcePath = '';
+  let buffer = null;
   if (attachment?.mediaPath) {
     const rawMediaPath = String(attachment.mediaPath);
     if (!/^media\/attachments\/[0-9a-f]{32}\.[a-z0-9]+$/i.test(rawMediaPath)) {
       throw new Error(`Unsafe attachment mediaPath rejected: ${rawMediaPath}`);
     }
     const attachmentsRoot = resolve(inputDir, 'media', 'attachments');
-    const sourcePath = resolve(inputDir, rawMediaPath);
+    sourcePath = resolve(inputDir, rawMediaPath);
     if (!sourcePath.startsWith(`${attachmentsRoot}${sep}`) || !existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
       throw new Error(`Missing or invalid externalized attachment referenced by snapshot: ${rawMediaPath}`);
     }
@@ -791,9 +908,13 @@ function attachmentToMarkdown(attachment, context) {
   if (extension === 'svg') {
     throw new Error(`SVG attachments are not permitted for security reasons: ${String(attachment.title || attachment.filename || 'attachment')}`);
   }
-  const hash = createHash('sha1').update(buffer).digest('hex').slice(0, 32);
-  const filePath = resolve(contentDir, 'media', 'attachments', `${hash}.${extension}`);
-  writeManagedFile(filePath, buffer, 'media');
+  const hash = createHash('md5').update(buffer).digest('hex');
+  const filePath = resolve(contentMediaDir, 'attachments', `${hash}.${extension}`);
+  if (sourcePath) {
+    syncManagedMediaFile(sourcePath, filePath, buffer);
+  } else {
+    writeManagedFile(filePath, buffer, 'media');
+  }
   const href = relative(dirname(context.sourcePath), filePath).replaceAll('\\', '/');
   const title = String(attachment.title || attachment.filename || 'Attachment').trim();
   const lines = [
@@ -971,8 +1092,12 @@ function inlineCode(html) {
 }
 
 function tableCellMarkdown(html) {
-  const converted = convertAnchorTags(convertInlineMono(String(html || '').replace(/<br\s*\/?>/gi, '\n')));
-  return decodeEntities(stripTags(converted)).replace(/[ \t]+/g, ' ').trim();
+  const withInlineCode = convertInlineMono(String(html || '').replace(/<br\s*\/?>/gi, '\n'));
+  const codeTokens = [];
+  const protectedText = protectCodeBlocksAndSpans(withInlineCode, codeTokens);
+  const converted = convertAnchorTags(protectedText);
+  const cleaned = decodeEntities(stripTags(converted)).replace(/[ \t]+/g, ' ').trim();
+  return restoreCodeBlocksAndSpans(cleaned, codeTokens);
 }
 
 function tableToMarkdown(tableHtml) {
@@ -993,41 +1118,6 @@ function htmlTableRows(tableHtml, keepLinks = false) {
     .filter((row) => row.length);
 }
 
-function extractPublicSectionSlugs(rootHtml, availableSections) {
-  const allowed = new Set();
-  let menuTableCount = 0;
-  const availableKeys = new Set(availableSections.values());
-  const tables = [...String(rootHtml || '').matchAll(/<table\b[\s\S]*?<\/table>/gi)].map((match) => match[0]);
-  for (const table of tables) {
-    const rawRows = [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)]
-      .map((row) => [...row[1].matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)].map((cell) => cell[1]));
-    if (rawRows.length < 2) continue;
-    const header = rawRows[0].map((cell) => normalizeKey(inlineText(cell)));
-    const menuIndex = header.indexOf('menu');
-    const urlIndex = header.findIndex((cell) => cell === 'url' || cell === 'link');
-    if (menuIndex === -1 || urlIndex === -1) continue;
-    menuTableCount += 1;
-    for (const row of rawRows.slice(1)) {
-      const rawCell = String(row[urlIndex] || '');
-      const anchorHref = rawCell.match(/<a\b[^>]*\bhref=(["']?)([^"'\s>]+)\1/i)?.[2];
-      const url = (anchorHref || inlineText(rawCell)).trim();
-      if (!url.startsWith('/')) continue;
-      if (/\/{2,}/.test(url) || url.includes('\\') || /[\s?#]/.test(url)) continue;
-      const segments = url.split('/').filter(Boolean);
-      if (!segments.length || segments.some((segment) => segment === '.' || segment === '..')) continue;
-      const firstKey = normalizeFolderKey(segments[0]);
-      if (RESERVED_SECTION_SLUGS.has(firstKey)) continue;
-      if (availableKeys.has(firstKey)) {
-        allowed.add(firstKey);
-      }
-    }
-  }
-  if (menuTableCount > 1) {
-    throw new Error(`Expected exactly one menu table in root index, found ${menuTableCount}.`);
-  }
-  return { hasMenuTable: menuTableCount === 1, allowed };
-}
-
 function inlineText(html) {
   return decodeEntities(stripTags(String(html || ''))).replace(/\s+/g, ' ').trim();
 }
@@ -1044,15 +1134,27 @@ function stripTags(value) {
 }
 
 function decodeEntities(value) {
-  return value
-    .replace(/&nbsp;?/gi, ' ')
-    .replace(/&amp;?/gi, '&')
-    .replace(/&lt;?/gi, '<')
-    .replace(/&gt;?/gi, '>')
-    .replace(/&quot;?/gi, '"')
-    .replace(/&#39;?|&apos;?/gi, "'")
-    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([\da-f]+);/gi, (_, code) => String.fromCodePoint(Number.parseInt(code, 16)));
+  return String(value || '').replace(
+    /&(nbsp|amp|lt|gt|quot|apos|#39|#(\d+)|#x([\da-f]+));/gi,
+    (match, name, dec, hex) => {
+      const lower = String(name || '').toLowerCase();
+      if (lower === 'nbsp') return ' ';
+      if (lower === 'amp') return '&';
+      if (lower === 'lt') return '<';
+      if (lower === 'gt') return '>';
+      if (lower === 'quot') return '"';
+      if (lower === 'apos' || lower === '#39') return "'";
+      if (dec !== undefined) {
+        const point = Number(dec);
+        return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+      }
+      if (hex !== undefined) {
+        const point = Number.parseInt(hex, 16);
+        return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+      }
+      return match;
+    }
+  );
 }
 
 function frontmatter({ title, created, updated, tags = [], aliases = [], pinned = false, slug = '' }) {
@@ -1151,15 +1253,20 @@ function safeReadJson(filePath) {
 }
 
 function rootFingerprint(root) {
+  const normalizedName = normalizeFolderKey(String(root?.name || ''));
   return createHash('sha256')
-    .update(String(root?.id || root?.name || 'moire-public-root'))
+    .update(String(normalizedName || root?.id || 'moire-public-root'))
     .digest('hex');
 }
 
-function writeManagedFile(filePath, content, kind) {
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, content);
-  const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content));
+function atomicWriteFile(targetPath, data) {
+  mkdirSync(dirname(targetPath), { recursive: true });
+  const tempPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tempPath, data);
+  renameSync(tempPath, targetPath);
+}
+
+function recordGeneratedFile(filePath, kind, buffer) {
   const path = relative(contentDir, filePath).replaceAll('\\', '/');
   const digest = createHash('sha256').update(buffer).digest('hex');
   const key = path.normalize('NFC').toLocaleLowerCase();
@@ -1168,6 +1275,84 @@ function writeManagedFile(filePath, content, kind) {
     throw new Error(`Generated file collision: ${existing.path} and ${path}`);
   }
   generatedFiles.set(key, { path, kind, digest });
+}
+
+function syncManagedMediaFile(sourcePath, targetPath, preloadedBuffer = null) {
+  const srcStat = statSync(sourcePath);
+  let upToDate = false;
+  try {
+    const destStat = statSync(targetPath);
+    upToDate = destStat.isFile()
+      && destStat.size === srcStat.size
+      && Math.floor(destStat.mtimeMs) === Math.floor(srcStat.mtimeMs);
+  } catch {
+    upToDate = false;
+  }
+  if (!upToDate) {
+    mkdirSync(dirname(targetPath), { recursive: true });
+    copyFileSync(sourcePath, targetPath);
+    try {
+      utimesSync(targetPath, srcStat.atime, srcStat.mtime);
+    } catch {
+      // Preserving source mtime is best-effort on filesystems without utimes support.
+    }
+  }
+  const buffer = preloadedBuffer ?? readFileSync(sourcePath);
+  recordGeneratedFile(targetPath, 'media', buffer);
+  return srcStat.size;
+}
+
+function pruneStaleMediaFiles(mediaDirectory, filesMap) {
+  if (!existsSync(mediaDirectory)) return;
+  const directories = [];
+  const stack = [mediaDirectory];
+  while (stack.length) {
+    const current = stack.pop();
+    if (current !== mediaDirectory) directories.push(current);
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const fullPath = resolve(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const relKey = relative(contentDir, fullPath).replaceAll('\\', '/').normalize('NFC').toLocaleLowerCase();
+      if (!filesMap.has(relKey)) {
+        rmSync(fullPath, { force: true });
+      }
+    }
+  }
+  for (const dir of directories.sort((left, right) => right.length - left.length)) {
+    try {
+      if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors on already-removed directories.
+    }
+  }
+}
+
+function writeManagedFile(filePath, content, kind) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content));
+  let unchanged = false;
+  try {
+    const info = statSync(filePath);
+    if (info.isFile() && info.size === buffer.length) {
+      unchanged = Buffer.compare(readFileSync(filePath), buffer) === 0;
+    }
+  } catch {
+    unchanged = false;
+  }
+  if (!unchanged) {
+    writeFileSync(filePath, buffer);
+  }
+  recordGeneratedFile(filePath, kind, buffer);
 }
 
 function slugify(value) {

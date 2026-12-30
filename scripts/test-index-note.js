@@ -3,7 +3,8 @@ import {
   parseBooleanProperty,
   parseIndexNoteConfiguration,
   parseListProperty,
-  parseNoteConfiguration
+  parseNoteConfiguration,
+  plainCell
 } from '../src/lib/config/index-note.js';
 
 const parsed = parseIndexNoteConfiguration(`# Home
@@ -244,5 +245,10 @@ assert.equal(parseBooleanProperty('YES'), true);
 assert.equal(parseBooleanProperty('off'), false);
 assert.equal(parseBooleanProperty('maybe'), null);
 assert.deepEqual(parseListProperty('author, category, author'), ['author', 'category', 'author']);
+
+const redosStart = performance.now();
+const redosInput = `[label](${'a'.repeat(40)}`;
+assert.equal(plainCell(redosInput), redosInput);
+assert.ok(performance.now() - redosStart < 50, 'plainCell must not suffer catastrophic backtracking on unclosed links');
 
 console.log('Index-note configuration tests passed.');

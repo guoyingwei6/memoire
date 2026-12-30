@@ -33,7 +33,7 @@
             {#if entry.created}<time datetime={entry.created}>{displayDate(entry.created)}</time>{/if}
           </header>
           {#if entry.html}
-            <div class="markdown-content section-feed-content">{@html index === 0 ? entry.html : entry.html.replace(/\bloading="eager"/g, 'loading="lazy"')}</div>
+            <div class="markdown-content section-feed-content">{@html index === 0 ? entry.html : entry.html.replace(/\bloading="eager"/g, 'loading="lazy"').replace(/\s*fetchpriority="high"/g, '')}</div>
           {/if}
           {#if previewProps.length}
             <dl class="preview-properties">
@@ -83,11 +83,12 @@
               <img
                 src={entry.coverImage.src}
                 srcset={entry.coverImage.srcset}
-                sizes="(max-width: 640px) calc(100vw - 2rem), 300px"
+                sizes="(max-width: 639px) calc(100vw - 2rem), 300px"
                 alt={entry.coverImage.alt}
                 width={entry.coverImage.width}
                 height={entry.coverImage.height}
-                loading={index === 0 ? 'eager' : 'lazy'}
+                loading={index < 2 ? 'eager' : 'lazy'}
+                fetchpriority={index === 0 ? 'high' : undefined}
                 decoding="async"
               />
             </div>

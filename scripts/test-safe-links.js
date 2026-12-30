@@ -24,7 +24,10 @@ for (const href of [
   'java&#9;script:alert(1)',
   'data:text/html,<script>alert(1)</script>',
   'file:///private/etc/passwd',
-  'vbscript:msgbox(1)'
+  'vbscript:msgbox(1)',
+  '//evil.com',
+  '/\\evil.com',
+  '\\evil.com'
 ]) {
   assert.equal(isSafeLinkHref(href), false, `expected unsafe link: ${href}`);
 }

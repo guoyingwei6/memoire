@@ -1967,20 +1967,37 @@
     return String(value || '').replace(/<[^>]+>/g, '');
   }
 
+  var NAMED_ENTITIES = {
+    nbsp: ' ',
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'"
+  };
+
+  function safeFromCodePoint(cp) {
+    if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff) return '';
+    return String.fromCodePoint(cp);
+  }
+
   function decodeBasicEntities(value) {
-    return String(value || '')
-      .replace(/&nbsp;?/gi, ' ')
-      .replace(/&amp;?/gi, '&')
-      .replace(/&lt;?/gi, '<')
-      .replace(/&gt;?/gi, '>')
-      .replace(/&quot;?/gi, '"')
-      .replace(/&#39;?|&apos;?/gi, "'")
-      .replace(/&#(\d+);/g, function (_, code) {
-        return String.fromCodePoint(Number(code));
-      })
-      .replace(/&#x([\da-f]+);/gi, function (_, code) {
-        return String.fromCodePoint(parseInt(code, 16));
-      });
+    return String(value || '').replace(
+      /&(nbsp|amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi,
+      function (full, entity) {
+        var lower = entity.toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, lower)) {
+          return NAMED_ENTITIES[lower];
+        }
+        if (lower.charAt(1) === 'x') {
+          return safeFromCodePoint(parseInt(lower.slice(2), 16));
+        }
+        if (lower.charAt(0) === '#') {
+          return safeFromCodePoint(Number(lower.slice(1)));
+        }
+        return full;
+      }
+    );
   }
 
   function rawCellText(value) {
@@ -1993,8 +2010,8 @@
         .replace(/<br\s*\/?>/gi, ' ')
         .replace(/<[^>]+>/g, '')
     )
-      .replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
-      .replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
+      .replace(/!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))+\)/g, '$1')
       .trim()
       .replace(/^(?:\*\*|__|`)(.*)(?:\*\*|__|`)$/, '$1')
       .replace(/^[*_`]+|[*_`]+$/g, '')
@@ -2211,11 +2228,10 @@
     return { hasLock: hasLock };
   }
 
-  try {
-    var input = JSON.parse(base64ToUtf8(window.IN));
-    var html = base64ToUtf8(input && input.htmlB64);
-    var nativeMd = base64ToUtf8(input && input.nativeMdB64);
-    var noteName = base64ToUtf8(input && input.nameB64);
+  function processSingleNote(item) {
+    var html = base64ToUtf8(item && item.htmlB64);
+    var nativeMd = base64ToUtf8(item && item.nativeMdB64);
+    var noteName = base64ToUtf8(item && item.nameB64);
     if (!html.trim()) {
       throw new Error('Empty HTML extracted from note');
     }
@@ -2224,12 +2240,6 @@
       throw new Error('Failed to parse note HTML document');
     }
     var htmlResult = createConverter(doc, html, nativeMd);
-    var cleanDoc = new DOMParser().parseFromString(html, 'text/html');
-    var sanitized = sanitizeHtmlImages(cleanDoc, htmlResult.imgToken);
-
-    if (sanitized.imgCount !== htmlResult.imgCount) {
-      throw new Error('Image placeholder count mismatch between HTML (' + sanitized.imgCount + ') and Markdown converter (' + htmlResult.imgCount + ')');
-    }
 
     var normNoteName = normalizeTitleForCompare(String(noteName || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim());
     var result = htmlResult;
@@ -2265,14 +2275,19 @@
     }
 
     var finalMarkdown = ensureLeadingTitle(result.markdown, noteName);
+    var lockState = inspectNoteLockState(doc, finalMarkdown, noteName);
+    // Run sanitizeHtmlImages last so one DOMParser document serves conversion, table/image extraction, lock checks, and HTML cleanup.
+    var sanitized = sanitizeHtmlImages(doc, htmlResult.imgToken);
+    if (sanitized.imgCount !== htmlResult.imgCount) {
+      throw new Error('Image placeholder count mismatch between HTML (' + sanitized.imgCount + ') and Markdown converter (' + htmlResult.imgCount + ')');
+    }
+
     var mdCounts = countImagePlaceholders(finalMarkdown, htmlResult.imgToken);
     if (mdCounts.unique !== sanitized.imgCount || mdCounts.total !== sanitized.imgCount) {
       throw new Error('Image placeholder mismatch in final Markdown: unique=' + mdCounts.unique + ', total=' + mdCounts.total + ', html=' + sanitized.imgCount);
     }
 
-    var lockState = inspectNoteLockState(doc, finalMarkdown, noteName);
-
-    writeOutput({
+    return {
       ok: true,
       okFlag: '1',
       hasLockFlag: lockState.hasLock ? '1' : '0',
@@ -2280,7 +2295,45 @@
       markdownB64: utf8ToBase64(finalMarkdown),
       imgCount: sanitized.imgCount,
       imgToken: htmlResult.imgToken
-    });
+    };
+  }
+
+  try {
+    var input = JSON.parse(base64ToUtf8(window.IN));
+    if (input && input.mode === 'batch') {
+      var items = JSON.parse(base64ToUtf8(input.itemsB64 || '') || '[]');
+      if (!Array.isArray(items)) {
+        throw new Error('Invalid batch items payload');
+      }
+      var repoPrivate = String(input.repoPrivate || '0') === '1';
+      var resultsBySlot = {};
+      var lockedPublicSlot = '';
+      for (var bi = 0; bi < items.length; bi += 1) {
+        var rawItem = items[bi] || {};
+        var slotKey = rawItem.slotKeyB64 ? base64ToUtf8(rawItem.slotKeyB64) : String(rawItem.slotKey || '');
+        if (!slotKey) {
+          throw new Error('Missing slotKey in batch item ' + bi);
+        }
+        var res;
+        try {
+          res = processSingleNote(rawItem);
+        } catch (itemErr) {
+          throw new Error('Failed to convert note (' + slotKey + '): ' + String((itemErr && itemErr.message) || itemErr));
+        }
+        resultsBySlot[slotKey] = res;
+        if (!repoPrivate && res.hasLockFlag === '1' && !lockedPublicSlot) {
+          lockedPublicSlot = slotKey;
+        }
+      }
+      writeOutput({
+        ok: true,
+        okFlag: '1',
+        lockedPublicSlot: lockedPublicSlot,
+        resultsBySlot: resultsBySlot
+      });
+    } else {
+      writeOutput(processSingleNote(input));
+    }
   } catch (err) {
     writeOutput({
       ok: false,

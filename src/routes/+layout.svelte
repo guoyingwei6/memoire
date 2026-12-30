@@ -2,19 +2,27 @@
   import { tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { page } from '$app/state';
-  import favicon from '#lib/assets/favicon.svg';
+  import { navigating, page } from '$app/state';
+  import { prefetchSearchIndex } from '#lib/search.js';
   import '#themes/global.css';
   import { config } from '../../moire.config';
 
   let { data, children } = $props();
   let menuOpen = $state(false);
+  let showLoadingBar = $state(false);
   type LightboxImage = { src: string; alt: string; caption: string };
   let lightbox = $state<{ images: LightboxImage[]; index: number } | null>(null);
+  let lightboxLoading = $state(false);
+  let lightboxError = $state(false);
+  let lightboxZoomed = $state(false);
+  let lightboxRetryKey = $state(0);
+  let lightboxImg: HTMLImageElement | null = $state(null);
   let lightboxCloseButton: HTMLButtonElement | null = $state(null);
   let lastFocusedImageLink: HTMLAnchorElement | null = null;
   let touchStartX = 0;
   let touchStartY = 0;
+  const copyTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
+
   const currentLightboxImage = $derived(lightbox ? lightbox.images[lightbox.index] : null);
   const hasMultipleLightboxImages = $derived((lightbox?.images.length ?? 0) > 1);
   const currentYear = new Date().getFullYear();
@@ -31,6 +39,12 @@
 
   const base = resolve('').slice(0, -1);
   const localHref = (href: string) => href.startsWith('/') ? `${base}${href}` || '/' : href;
+  const isStaticTextOrXml = (href: string) => /\.(?:xml|txt)(?:[?#]|$)/i.test(href);
+  const faviconHref = $derived(
+    config.logoEmoji
+      ? 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">${config.logoEmoji}</text></svg>`)
+      : `${base}/favicon.svg`
+  );
 
   const stripTrailingSlash = (value: string) => value.length > 1 ? value.replace(/\/+$/, '') : value;
 
@@ -49,6 +63,23 @@
     page.url.pathname;
     menuOpen = false;
     lightbox = null;
+    lightboxLoading = false;
+    lightboxError = false;
+    lightboxZoomed = false;
+    lightboxRetryKey = 0;
+  });
+
+  $effect(() => {
+    if (!navigating.to) {
+      showLoadingBar = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      showLoadingBar = true;
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+    };
   });
 
   $effect(() => {
@@ -64,9 +95,81 @@
     };
   });
 
+  const preloadAdjacentLightboxImages = () => {
+    if (!lightbox || lightbox.images.length < 2 || typeof Image === 'undefined') return;
+    const total = lightbox.images.length;
+    const indices = new Set([
+      (lightbox.index - 1 + total) % total,
+      (lightbox.index + 1) % total
+    ]);
+    for (const idx of indices) {
+      if (idx === lightbox.index) continue;
+      const neighbor = lightbox.images[idx];
+      if (!neighbor?.src) continue;
+      const preload = new Image();
+      preload.src = neighbor.src;
+    }
+  };
+
+  $effect(() => {
+    currentLightboxImage?.src;
+    lightboxRetryKey;
+    if (lightbox && !lightboxError && lightboxImg?.complete && lightboxImg.naturalWidth > 0) {
+      lightboxLoading = false;
+      preloadAdjacentLightboxImages();
+    }
+  });
+
+  const copyCodeText = async (button: HTMLButtonElement, text: string) => {
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok && typeof document !== 'undefined') {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      textarea.style.pointerEvents = 'none';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      } finally {
+        textarea.remove();
+      }
+    }
+    if (!ok) return;
+    const prevTimer = copyTimers.get(button);
+    if (prevTimer) clearTimeout(prevTimer);
+    button.textContent = 'Copied';
+    button.dataset.copied = 'true';
+    const timer = setTimeout(() => {
+      button.textContent = 'Copy';
+      delete button.dataset.copied;
+      copyTimers.delete(button);
+    }, 1500);
+    copyTimers.set(button, timer);
+  };
+
   const openImageLightbox = (event: MouseEvent) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const copyButton = target.closest<HTMLButtonElement>('button.code-copy');
+    if (copyButton && !copyButton.closest('.image-lightbox')) {
+      const codeText = copyButton.closest('.code-block')?.querySelector('pre code')?.textContent ?? '';
+      void copyCodeText(copyButton, codeText);
+      return;
+    }
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = target.closest<HTMLAnchorElement>('a.image-link');
     if (!link) return;
     const href = link.getAttribute('href');
@@ -89,6 +192,10 @@
     const index = links.indexOf(link);
     event.preventDefault();
     lastFocusedImageLink = link;
+    lightboxLoading = true;
+    lightboxError = false;
+    lightboxZoomed = false;
+    lightboxRetryKey = 0;
     lightbox = {
       images: images.length
         ? images
@@ -103,6 +210,10 @@
 
   const closeImageLightbox = () => {
     lightbox = null;
+    lightboxLoading = false;
+    lightboxError = false;
+    lightboxZoomed = false;
+    lightboxRetryKey = 0;
     const restore = lastFocusedImageLink;
     lastFocusedImageLink = null;
     void tick().then(() => restore?.focus());
@@ -111,6 +222,34 @@
   const showLightboxImage = (direction: -1 | 1) => {
     if (!lightbox || lightbox.images.length < 2) return;
     lightbox.index = (lightbox.index + direction + lightbox.images.length) % lightbox.images.length;
+    lightboxLoading = true;
+    lightboxError = false;
+    lightboxZoomed = false;
+    lightboxRetryKey = 0;
+  };
+
+  const handleLightboxLoad = () => {
+    lightboxLoading = false;
+    lightboxError = false;
+    preloadAdjacentLightboxImages();
+  };
+
+  const handleLightboxError = () => {
+    lightboxLoading = false;
+    lightboxError = true;
+    lightboxZoomed = false;
+  };
+
+  const retryLightboxImage = () => {
+    lightboxError = false;
+    lightboxLoading = true;
+    lightboxZoomed = false;
+    lightboxRetryKey += 1;
+  };
+
+  const toggleLightboxZoom = () => {
+    if (lightboxLoading || lightboxError) return;
+    lightboxZoomed = !lightboxZoomed;
   };
 
   const isTypingTarget = (target: EventTarget | null) => {
@@ -133,13 +272,19 @@
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       if (isSelected('/search/')) document.getElementById('site-search')?.focus();
-      else void goto(localHref('/search/'));
+      else {
+        prefetchSearchIndex(base);
+        void goto(localHref('/search/'));
+      }
       return;
     }
     if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       if (isSelected('/search/')) document.getElementById('site-search')?.focus();
-      else void goto(localHref('/search/'));
+      else {
+        prefetchSearchIndex(base);
+        void goto(localHref('/search/'));
+      }
     }
   };
 
@@ -151,7 +296,7 @@
   };
 
   const handleLightboxTouchEnd = (event: TouchEvent) => {
-    if (!lightbox) return;
+    if (!lightbox || lightboxZoomed) return;
     const touch = event.changedTouches[0];
     if (!touch) return;
     const deltaX = touch.clientX - touchStartX;
@@ -164,7 +309,7 @@
 <svelte:head>
   <meta name="author" content={config.author} />
   <meta name="keywords" content={config.keywords} />
-  <link rel="icon" href={favicon} />
+  <link rel="icon" href={faviconHref} />
 </svelte:head>
 
 <svelte:window
@@ -173,6 +318,10 @@
   ontouchstart={handleLightboxTouchStart}
   ontouchend={handleLightboxTouchEnd}
 />
+
+{#if showLoadingBar}
+  <div class="site-loading-bar" aria-hidden="true"></div>
+{/if}
 
 <div
   class="site-frame"
@@ -195,7 +344,7 @@
       </button>
     </div>
 
-    <nav id="site-navigation" class="site-navigation">
+    <nav id="site-navigation" class="site-navigation" data-sveltekit-preload-code="viewport">
       <ul>
         {#each sidebarNavigation as item}
           <li>
@@ -206,6 +355,8 @@
               class={{ selected: isSelected(item.href) }}
               aria-current={isSelected(item.href) ? 'page' : undefined}
               title={item.href === '/search/' ? 'Search (/ or ⌘K)' : undefined}
+              onmouseenter={item.href === '/search/' ? () => prefetchSearchIndex(base) : undefined}
+              onfocus={item.href === '/search/' ? () => prefetchSearchIndex(base) : undefined}
               onclick={() => { menuOpen = false; }}
             >
               <span aria-hidden="true">{item.icon}</span><span>{item.label}</span>
@@ -218,7 +369,7 @@
 
   <main id="main-content" class="site-content">
     {#if headerNavItems.length}
-      <nav class="site-header-navigation" aria-label="Header navigation">
+      <nav class="site-header-navigation" aria-label="Header navigation" data-sveltekit-preload-code="viewport">
         {#each headerNavItems as item}
           <a
             href={localHref(item.href)}
@@ -226,6 +377,8 @@
             rel={item.external ? 'noreferrer' : undefined}
             class={{ selected: isSelected(item.href) }}
             aria-current={isSelected(item.href) ? 'page' : undefined}
+            onmouseenter={item.href === '/search/' ? () => prefetchSearchIndex(base) : undefined}
+            onfocus={item.href === '/search/' ? () => prefetchSearchIndex(base) : undefined}
           >{item.label}</a>
         {/each}
       </nav>
@@ -241,13 +394,17 @@
       </small>
       <nav aria-label="Utility navigation">
         {#each footerEntries as item}
-          <a href={localHref(item.route)}>{item.title}</a>
+          <a
+            href={localHref(item.route)}
+            data-sveltekit-reload={isStaticTextOrXml(item.route) ? '' : undefined}
+          >{item.title}</a>
         {/each}
         {#each footerLinks as item}
           <a
             href={localHref(item.href)}
             target={item.external && item.href.startsWith('http') ? '_blank' : undefined}
             rel={item.external ? 'me noreferrer' : undefined}
+            data-sveltekit-reload={isStaticTextOrXml(item.href) ? '' : undefined}
           >{item.label}</a>
         {/each}
       </nav>
@@ -258,7 +415,7 @@
 
 {#if lightbox && currentLightboxImage}
   <div
-    class="image-lightbox"
+    class={['image-lightbox', { 'is-zoomed': lightboxZoomed }]}
     role="dialog"
     aria-modal="true"
     aria-label="Image preview"
@@ -275,7 +432,33 @@
       <button class="image-lightbox-nav previous" type="button" aria-label="Previous image" onclick={() => showLightboxImage(-1)}>‹</button>
       <button class="image-lightbox-nav next" type="button" aria-label="Next image" onclick={() => showLightboxImage(1)}>›</button>
     {/if}
-    <img src={currentLightboxImage.src} alt={currentLightboxImage.alt} />
+    {#key `${currentLightboxImage.src}:${lightboxRetryKey}`}
+      {#if lightboxError}
+        <div class="image-lightbox-error" role="alert">
+          <p>Failed to load image</p>
+          <button type="button" class="image-lightbox-retry" onclick={retryLightboxImage}>Retry</button>
+        </div>
+      {:else}
+        <button
+          type="button"
+          class={['image-lightbox-zoom', { 'is-zoomed': lightboxZoomed }]}
+          aria-label={lightboxZoomed ? 'Zoom out image' : 'Zoom in image'}
+          onclick={toggleLightboxZoom}
+        >
+          <img
+            bind:this={lightboxImg}
+            src={currentLightboxImage.src}
+            alt={currentLightboxImage.alt}
+            class={{ 'is-loading': lightboxLoading, 'is-zoomed': lightboxZoomed }}
+            onload={handleLightboxLoad}
+            onerror={handleLightboxError}
+          />
+        </button>
+        {#if lightboxLoading}
+          <div class="image-lightbox-status" role="status" aria-live="polite">Loading…</div>
+        {/if}
+      {/if}
+    {/key}
     {#if currentLightboxImage.caption || hasMultipleLightboxImages}
       <div class="image-lightbox-meta">
         {#if currentLightboxImage.caption}

@@ -9,8 +9,10 @@ import { isSafeLinkHref } from './safe-link.js';
  *   resolveImageHref: (href: string) => string,
  *   resolveImageSet?: (href: string, options?: { inGallery?: boolean }) => ResponsiveImageSet | null,
  *   resolveRootHref: (href: string) => string,
- *   showTableOfContents: boolean
+ *   showTableOfContents: boolean,
+ *   eagerFirstImage?: boolean
  * }} RenderMarkdownOptions
+ * @typedef {{ imageIndex: number, eagerFirstImage: boolean }} ImageRenderState
  */
 
 /** @param {string} value */
@@ -131,15 +133,15 @@ function extractFootnoteDefinitions(markdown, sourcePath) {
  * @param {RenderMarkdownOptions} options
  * @param {(text: string) => string} nextHeadingId
  * @param {TableOfContentsEntry[] | null} headings
- * @param {{ seenPrimaryImage: boolean }} [imageState]
+ * @param {ImageRenderState} [imageState]
  */
-function createRenderer(options, nextHeadingId, headings, imageState = { seenPrimaryImage: false }) {
+function createRenderer(options, nextHeadingId, headings, imageState = { imageIndex: 0, eagerFirstImage: false }) {
   const renderer = new Renderer();
   const renderLink = renderer.link;
   const renderCode = renderer.code;
 
   renderer.image = function (token) {
-    return renderImageHtml(token, options, imageState, false);
+    return renderImageHtml(token, options, imageState, false, -1);
   };
 
   renderer.link = function (token) {
@@ -159,11 +161,13 @@ function createRenderer(options, nextHeadingId, headings, imageState = { seenPri
 
   renderer.code = function (token) {
     const language = String(token.lang || '').trim().toLowerCase();
-    const code = String(token.text || '');
+    let preHtml;
     if (!language || ['sh', 'shell', 'bash', 'zsh'].includes(language)) {
-      return `<pre><code>${highlightShellCode(code)}</code></pre>\n`;
+      preHtml = `<pre><code>${highlightShellCode(String(token.text || ''))}</code></pre>`;
+    } else {
+      preHtml = renderCode.call(this, token).trimEnd();
     }
-    return renderCode.call(this, token);
+    return `<div class="code-block"><button class="code-copy" type="button" aria-label="Copy code">Copy</button>${preHtml}</div>\n`;
   };
 
   renderer.html = (token) => escapeHtml(token.text);
@@ -173,10 +177,17 @@ function createRenderer(options, nextHeadingId, headings, imageState = { seenPri
 /**
  * @param {{ href: string, text?: string, title?: string | null }} token
  * @param {RenderMarkdownOptions} options
- * @param {{ seenPrimaryImage: boolean }} [imageState]
+ * @param {ImageRenderState} [imageState]
  * @param {boolean} [inGallery]
+ * @param {number} [galleryIndex]
  */
-function renderImageHtml(token, options, imageState = { seenPrimaryImage: false }, inGallery = false) {
+function renderImageHtml(
+  token,
+  options,
+  imageState = { imageIndex: 0, eagerFirstImage: false },
+  inGallery = false,
+  galleryIndex = -1
+) {
   const responsive = options.resolveImageSet?.(token.href, { inGallery }) ?? null;
   if (responsive) {
     const alt = escapeHtml(token.text || '');
@@ -187,9 +198,12 @@ function renderImageHtml(token, options, imageState = { seenPrimaryImage: false 
     const sizeAttrs = responsive.width && responsive.height
       ? ` width="${responsive.width}" height="${responsive.height}"`
       : '';
-    const loading = imageState.seenPrimaryImage ? 'lazy' : 'eager';
-    imageState.seenPrimaryImage = true;
-    return `<a class="image-link" href="${escapeHtml(responsive.href)}" target="_blank" rel="noreferrer"${captionAttr}${ariaLabelAttr}><img src="${escapeHtml(responsive.src)}" srcset="${escapeHtml(responsive.srcset)}" sizes="${escapeHtml(responsive.sizes)}" alt="${alt}"${title}${sizeAttrs} loading="${loading}" decoding="async"></a>`;
+    imageState.imageIndex += 1;
+    const isPrimary = imageState.eagerFirstImage && imageState.imageIndex === 1;
+    const isEager = isPrimary || (imageState.eagerFirstImage && inGallery && galleryIndex >= 0 && galleryIndex < 2);
+    const loading = isEager ? 'eager' : 'lazy';
+    const fetchPriorityAttr = isPrimary ? ' fetchpriority="high"' : '';
+    return `<a class="image-link" href="${escapeHtml(responsive.href)}" target="_blank" rel="noreferrer"${captionAttr}${ariaLabelAttr}><img src="${escapeHtml(responsive.src)}" srcset="${escapeHtml(responsive.srcset)}" sizes="${escapeHtml(responsive.sizes)}" alt="${alt}"${title}${sizeAttrs} loading="${loading}" decoding="async"${fetchPriorityAttr}></a>`;
   }
   const href = options.resolveImageHref(token.href);
   if (!href) return '';
@@ -304,10 +318,12 @@ function parseAttachmentFields(body) {
  * paragraph. Preprocess these internal blocks into opaque placeholders, then
  * restore the rendered HTML after normal Markdown parsing.
  *
+/**
  * @param {string} markdown
  * @param {RenderMarkdownOptions} options
+ * @param {string} prefix
  */
-function extractAttachmentBlocks(markdown, options) {
+function extractAttachmentBlocks(markdown, options, prefix) {
   const lines = String(markdown || '').split(/\r?\n/);
   /** @type {string[]} */
   const blocks = [];
@@ -342,7 +358,7 @@ function extractAttachmentBlocks(markdown, options) {
         }
       }
       if (closeIndex !== -1) {
-        const marker = `MOIRE_ATTACHMENT_BLOCK_${blocks.length}`;
+        const marker = `${prefix}${blocks.length}`;
         const fields = parseAttachmentFields(lines.slice(index + 1, closeIndex).join('\n'));
         blocks.push(renderAttachmentHtml(fields, options));
         output.push('', marker, '');
@@ -358,24 +374,54 @@ function extractAttachmentBlocks(markdown, options) {
 /**
  * @param {string} html
  * @param {string[]} blocks
+ * @param {string} prefix
  */
-function restoreAttachmentBlocks(html, blocks) {
+function restoreAttachmentBlocks(html, blocks, prefix) {
   let output = html;
   blocks.forEach((block, index) => {
-    const marker = `MOIRE_ATTACHMENT_BLOCK_${index}`;
+    const marker = `${prefix}${index}`;
     const pattern = new RegExp(`<p>\\s*${marker}\\s*<\\/p>|${marker}`, 'g');
     output = output.replace(pattern, () => block);
   });
   return output;
 }
 
-/** @param {string} code */
-function highlightShellCode(code) {
-  return escapeHtml(code)
-    .replace(/(^|\s)(#[^\n]*)/g, '$1<span class="code-comment">$2</span>')
-    .replace(/(^|\s)(-{1,2}[A-Za-z][A-Za-z0-9_-]*)/g, '$1<span class="code-flag">$2</span>')
-    .replace(/\b(true|false|TRUE|FALSE|Default)\b/g, '<span class="code-literal">$1</span>')
-    .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="code-number">$1</span>');
+const SHELL_TOKEN_PATTERN = /(#[^\n]*)|('[^']*'|"[^"\\]*(?:\\.[^"\\]*)*")|(\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}\n]+\})|((?:^|(?<=\s))--?[A-Za-z0-9][\w-]*)|((?<![\w.-])\d+(?:\.\d+)?(?![\w.-]))|\b(true|false|TRUE|FALSE|Default)\b/gm;
+
+/** @param {string} rawCode */
+function highlightShellCode(rawCode) {
+  let result = '';
+  let lastIndex = 0;
+  SHELL_TOKEN_PATTERN.lastIndex = 0;
+
+  let match;
+  while ((match = SHELL_TOKEN_PATTERN.exec(rawCode)) !== null) {
+    if (match.index > lastIndex) {
+      result += escapeHtml(rawCode.slice(lastIndex, match.index));
+    }
+    const [token, comment, quoted, envVar, flag, number, literal] = match;
+    if (comment !== undefined) {
+      result += `<span class="code-comment">${escapeHtml(comment)}</span>`;
+    } else if (quoted !== undefined) {
+      result += `<span class="code-string">${escapeHtml(quoted)}</span>`;
+    } else if (envVar !== undefined) {
+      result += `<span class="code-variable">${escapeHtml(envVar)}</span>`;
+    } else if (flag !== undefined) {
+      result += `<span class="code-flag">${escapeHtml(flag)}</span>`;
+    } else if (number !== undefined) {
+      result += `<span class="code-number">${escapeHtml(number)}</span>`;
+    } else if (literal !== undefined) {
+      result += `<span class="code-literal">${escapeHtml(literal)}</span>`;
+    } else {
+      result += escapeHtml(token);
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < rawCode.length) {
+    result += escapeHtml(rawCode.slice(lastIndex));
+  }
+  return result;
 }
 
 /**
@@ -432,9 +478,13 @@ function renderBareLinkEmbed(href, label) {
 
 /** @param {URL} url */
 function mapPreview(url) {
-  const host = url.hostname.replace(/^www\./, '');
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
   const isAppleMap = host === 'maps.apple.com';
-  const isGoogleMap = host === 'maps.google.com' || host === 'google.com' || host === 'goo.gl';
+  const isGoogleMapsHost = /^maps\.google\.(?:[a-z]{2,3}|(?:co|com)\.[a-z]{2})$/.test(host)
+    || host === 'maps.app.goo.gl';
+  const isGoogleHost = /^google\.(?:[a-z]{2,3}|(?:co|com)\.[a-z]{2})$/.test(host)
+    || host === 'goo.gl';
+  const isGoogleMap = isGoogleMapsHost || (isGoogleHost && /^\/maps(?:\/|$)/i.test(url.pathname));
   if (!isAppleMap && !isGoogleMap) return '';
 
   const label = mapLabel(url) || (isAppleMap ? 'Apple Maps location' : 'Google Maps location');
@@ -704,7 +754,8 @@ function createFootnoteState(definitions, options, nextHeadingId) {
  */
 export function renderMarkdownDocument(markdown, options) {
   const { markdown: body, definitions } = extractFootnoteDefinitions(markdown, options.sourcePath);
-  const attachments = extractAttachmentBlocks(body, options);
+  const attachmentPrefix = `MOIRE_ATTACHMENT_BLOCK_${globalThis.crypto.randomUUID().replace(/-/g, '')}_`;
+  const attachments = extractAttachmentBlocks(body, options, attachmentPrefix);
   /** @type {TableOfContentsEntry[]} */
   const headings = [];
   const headingCounts = new Map();
@@ -717,7 +768,8 @@ export function renderMarkdownDocument(markdown, options) {
   };
 
   const footnotes = createFootnoteState(definitions, options, nextHeadingId);
-  const imageState = { seenPrimaryImage: false };
+  /** @type {ImageRenderState} */
+  const imageState = { imageIndex: 0, eagerFirstImage: options.eagerFirstImage !== false };
   const renderer = createRenderer(options, nextHeadingId, headings, imageState);
   const marked = new Marked({ breaks: true, gfm: true, renderer });
   marked.use({
@@ -743,7 +795,7 @@ export function renderMarkdownDocument(markdown, options) {
         },
         renderer(token) {
           const images = /** @type {{ text: string, href: string, title: string | null }[]} */ (token.images);
-          return `<div class="image-gallery">${images.map((image) => renderImageHtml(image, options, imageState, true)).join('')}</div>\n`;
+          return `<div class="image-gallery">${images.map((image, idx) => renderImageHtml(image, options, imageState, true, idx)).join('')}</div>\n`;
         }
       },
       {
@@ -765,12 +817,33 @@ export function renderMarkdownDocument(markdown, options) {
     ]
   });
 
-  const html = restoreAttachmentBlocks(unwrapBlockEmbeds(String(marked.parse(attachments.body))), attachments.blocks);
+  const html = restoreAttachmentBlocks(
+    unwrapBlockEmbeds(String(marked.parse(attachments.body))),
+    attachments.blocks,
+    attachmentPrefix
+  );
   const toc = options.showTableOfContents ? renderTableOfContents(headings) : '';
   return `${toc}${html}${footnotes.render()}`;
 }
 
 /** @param {string} html */
 function unwrapBlockEmbeds(html) {
-  return html.replace(/<p>\s*(<div class="link-embed [\s\S]*?<\/div>)\s*<\/p>/g, '$1');
+  return html.replace(/<p>([\s\S]*?)<\/p>/g, (full, inner) => {
+    if (!inner.includes('<div class="link-embed ')) return full;
+    const parts = inner.split(/(<div class="link-embed [\s\S]*?<\/div>)/g);
+    /** @type {string[]} */
+    const segments = [];
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.startsWith('<div class="link-embed ')) {
+        segments.push(part);
+      } else {
+        const trimmed = part
+          .replace(/^(?:\s|<br\s*\/?>)+/gi, '')
+          .replace(/(?:\s|<br\s*\/?>)+$/gi, '');
+        if (trimmed) segments.push(`<p>${trimmed}</p>`);
+      }
+    }
+    return segments.join('\n');
+  });
 }

@@ -35,19 +35,46 @@ export function selectFeedPosts(posts, collectionRoute = null, includeDescendant
   });
 }
 
+const MAX_FEED_ITEMS = 50;
+
 /**
  * @param {{
  *   siteUrl: string,
  *   channelTitle: string,
  *   channelRoute: string,
  *   description: string,
+ *   language?: string,
  *   posts: Array<{ route: string, title: string, summary: string, created: string | null, imageCount?: number }>
  * }} input
  */
-export function renderRssFeed({ siteUrl, channelTitle, channelRoute, description, posts }) {
-  const items = posts.map((post) => {
+export function renderRssFeed({ siteUrl, channelTitle, channelRoute, description, language = 'en', posts }) {
+  const orderedPosts = [...posts]
+    .map((post, index) => {
+      const timestamp = post.created ? new Date(post.created) : null;
+      const ms = timestamp && !Number.isNaN(timestamp.valueOf()) ? timestamp.valueOf() : Number.NEGATIVE_INFINITY;
+      return { post, timestamp, ms, index };
+    })
+    .sort((left, right) => right.ms - left.ms || left.index - right.index)
+    .slice(0, MAX_FEED_ITEMS);
+
+  let newestMs = Number.NEGATIVE_INFINITY;
+  /** @type {Date | null} */
+  let lastBuildDate = null;
+  for (const entry of orderedPosts) {
+    if (entry.timestamp && entry.ms > newestMs) {
+      newestMs = entry.ms;
+      lastBuildDate = entry.timestamp;
+    }
+  }
+
+  const normalizedChannelRoute = channelRoute === '/'
+    ? '/'
+    : `/${channelRoute.split('/').filter(Boolean).join('/')}/`;
+  const canonicalFeedUrl = absoluteFeedUrl(siteUrl, `${normalizedChannelRoute}feed.xml`);
+  const lastBuildDateTag = lastBuildDate ? `\n    <lastBuildDate>${lastBuildDate.toUTCString()}</lastBuildDate>` : '';
+
+  const items = orderedPosts.map(({ post, timestamp }) => {
     const postUrl = escapeXml(absoluteFeedUrl(siteUrl, post.route));
-    const timestamp = post.created ? new Date(post.created) : null;
     const pubDate = timestamp && !Number.isNaN(timestamp.valueOf())
       ? `<pubDate>${timestamp.toUTCString()}</pubDate>`
       : '';
@@ -66,11 +93,13 @@ export function renderRssFeed({ siteUrl, channelTitle, channelRoute, description
   }).join('');
 
   return `<?xml version="1.0" encoding="UTF-8" ?>
-<rss version="2.0">
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>${escapeXml(channelTitle)}</title>
     <link>${escapeXml(absoluteFeedUrl(siteUrl, channelRoute))}</link>
-    <description>${escapeXml(description)}</description>${items}
+    <atom:link href="${escapeXml(canonicalFeedUrl)}" rel="self" type="application/rss+xml"/>
+    <description>${escapeXml(description)}</description>
+    <language>${escapeXml(language || 'en')}</language>${lastBuildDateTag}${items}
   </channel>
 </rss>`;
 }

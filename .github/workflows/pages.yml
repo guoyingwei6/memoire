@@ -38,6 +38,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache responsive media
+        uses: actions/cache@v6
+        with:
+          path: .cache/moire-responsive-media
+          key: ${{ runner.os }}-moire-media-${{ hashFiles('notes-export/media/**', 'scripts/images/generate-responsive-media.mjs') }}
+          restore-keys: |
+            ${{ runner.os }}-moire-media-
+
       - name: Configure GitHub Pages origin and base path
         run: |
           node --input-type=module <<'EOF'
@@ -62,6 +70,8 @@ jobs:
       - name: Build and verify
         env:
           MEMOIRE_REPO_PRIVATE: ${{ github.event.repository.private }}
+          MOIRE_NOTES_PASSWORD: ${{ secrets.MOIRE_NOTES_PASSWORD }}
+          MOIRE_MEDIA_CACHE_DIR: .cache/moire-responsive-media
         run: pnpm verify
 
       - name: Configure Pages

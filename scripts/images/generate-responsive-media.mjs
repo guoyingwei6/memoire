@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import convertHeic from 'heic-convert';
 import sharp from 'sharp';
@@ -15,7 +16,8 @@ for (let index = 2; index < process.argv.length; index += 1) {
   args.set(key.slice(2), value);
 }
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
+const processAll = args.get('all') === 'true';
 const contentDir = resolve(args.get('content') || 'content');
 const mediaDir = resolve(contentDir, 'media');
 const outputDir = resolve(contentDir, 'responsive-media');
@@ -27,6 +29,7 @@ const cacheDir = resolve(
 );
 const widths = [640, 960, 1280, 1920];
 const supported = new Set(['.avif', '.heic', '.heif', '.jpg', '.jpeg', '.png', '.webp']);
+const referenceable = new Set([...supported, '.gif']);
 const report = {
   mediaDir,
   outputDir,
@@ -39,7 +42,8 @@ const report = {
   failed: []
 };
 
-const referencedImages = findReferencedImages(contentDir);
+const referenced = findReferencedImages(contentDir);
+const referencedImages = referenced.paths;
 const dimensions = {};
 
 if (!existsSync(mediaDir)) {
@@ -54,18 +58,64 @@ mkdirSync(outputDir, { recursive: true });
 mkdirSync(cacheDir, { recursive: true });
 const expectedOutputs = new Set();
 
-for (const entry of readdirSync(mediaDir, { withFileTypes: true })) {
-  if (!entry.isFile()) continue;
+const entries = readdirSync(mediaDir, { withFileTypes: true })
+  .filter((entry) => entry.isFile())
+  .sort((left, right) => left.name.localeCompare(right.name));
+
+const concurrency = Math.max(1, Math.min(availableParallelism?.() ?? 4, 4));
+let cursor = 0;
+
+async function worker() {
+  while (cursor < entries.length) {
+    const entry = entries[cursor];
+    cursor += 1;
+    await processMediaEntry(entry);
+  }
+}
+
+await Promise.all(
+  Array.from({ length: Math.min(concurrency, Math.max(entries.length, 1)) }, () => worker())
+);
+
+async function processMediaEntry(entry) {
   const file = entry.name;
   const extension = extname(file).toLowerCase();
-  if (!supported.has(extension)) {
+  if (!referenceable.has(extension)) {
     report.skipped.push({ file, reason: 'unsupported media type' });
-    continue;
+    return;
   }
 
   const input = join(mediaDir, file);
   const stem = basename(file, extension);
-  const isReferenced = referencedImages.has(input);
+  const isReferenced = referencedImages.has(input) || referenced.basenames.has(file.toLowerCase());
+
+  if (!processAll && referenced.markdownCount > 0 && !isReferenced) {
+    report.skipped.push({ file, reason: 'unreferenced by content markdown' });
+    return;
+  }
+
+  if (extension === '.gif') {
+    try {
+      const metadata = await sharp(input, { animated: true }).metadata();
+      let originalWidth = metadata.width || 0;
+      let originalHeight = metadata.pageHeight || metadata.height || 0;
+      if ((metadata.orientation ?? 1) >= 5) {
+        [originalWidth, originalHeight] = [originalHeight, originalWidth];
+      }
+      if (!originalWidth || !originalHeight) {
+        const item = { file, reason: 'missing width/height metadata' };
+        (isReferenced ? report.failed : report.skipped).push(item);
+        return;
+      }
+      dimensions[stem] = { width: originalWidth, height: originalHeight };
+      report.skipped.push({ file, reason: 'gif dimensions recorded without static WebP derivatives' });
+    } catch (error) {
+      const item = { file, reason: error instanceof Error ? error.message : 'gif metadata error' };
+      (isReferenced ? report.failed : report.skipped).push(item);
+    }
+    return;
+  }
+
   const sourceStat = statSync(input);
   const metaCachePath = join(cacheDir, `${stem}.meta.json`);
   const cachedMeta = readCachedMeta(metaCachePath, sourceStat, stem);
@@ -94,7 +144,7 @@ for (const entry of readdirSync(mediaDir, { withFileTypes: true })) {
         report.restored.push(outputDetails);
       }
     }
-    continue;
+    return;
   }
 
   let resizeInput = input;
@@ -107,7 +157,7 @@ for (const entry of readdirSync(mediaDir, { withFileTypes: true })) {
   } catch (error) {
     const item = { file, reason: error instanceof Error ? error.message : 'metadata error' };
     (isReferenced ? report.failed : report.skipped).push(item);
-    continue;
+    return;
   }
 
   let originalWidth = metadata.width || 0;
@@ -118,15 +168,16 @@ for (const entry of readdirSync(mediaDir, { withFileTypes: true })) {
   if (!originalWidth || !originalHeight) {
     const item = { file, reason: 'missing width/height metadata' };
     (isReferenced ? report.failed : report.skipped).push(item);
-    continue;
+    return;
   }
 
-  const candidateWidths = widths.filter((candidate) => candidate < originalWidth);
+  const candidateWidths = widths.filter((candidate) => candidate <= originalWidth);
   if (!candidateWidths.length) {
     candidateWidths.push(originalWidth);
   }
   const outputWidths = candidateWidths.map((width) => Math.min(width, originalWidth));
   let produced = false;
+  let rotated = null;
   try {
     for (const width of candidateWidths) {
       const outputName = `${stem}-${width}.webp`;
@@ -149,8 +200,11 @@ for (const entry of readdirSync(mediaDir, { withFileTypes: true })) {
         produced = true;
         continue;
       }
-      await sharp(resizeInput)
-        .rotate()
+      if (!rotated) {
+        rotated = sharp(resizeInput).rotate();
+      }
+      await rotated
+        .clone()
         .resize({ width, withoutEnlargement: true })
         .webp({ quality: 82, effort: 4 })
         .toFile(cachedOutput);
@@ -174,7 +228,7 @@ for (const entry of readdirSync(mediaDir, { withFileTypes: true })) {
   } catch (error) {
     const item = { file, reason: error instanceof Error ? error.message : 'resize error' };
     (isReferenced ? report.failed : report.skipped).push(item);
-    continue;
+    return;
   }
   if (isReferenced && !produced) {
     report.failed.push({ file, reason: 'no usable WebP derivative was produced' });
@@ -233,8 +287,10 @@ function canFulfillFromCache(stem, candidateWidths) {
 }
 
 function findReferencedImages(root) {
-  const references = new Set();
-  for (const markdownPath of walkFiles(root, (path) => extname(path).toLowerCase() === '.md')) {
+  const paths = new Set();
+  const basenames = new Set();
+  const markdownFiles = walkFiles(root, (path) => extname(path).toLowerCase() === '.md');
+  for (const markdownPath of markdownFiles) {
     let markdown;
     try {
       markdown = readFileSync(markdownPath, 'utf8');
@@ -250,10 +306,13 @@ function findReferencedImages(root) {
     }
     for (const ref of refs) {
       const path = referencedAssetPath(ref, markdownPath, root);
-      if (path && supported.has(extname(path).toLowerCase())) references.add(path);
+      if (path && referenceable.has(extname(path).toLowerCase())) {
+        paths.add(path);
+        basenames.add(basename(path).toLowerCase());
+      }
     }
   }
-  return references;
+  return { paths, basenames, markdownCount: markdownFiles.length };
 }
 
 function referencedAssetPath(value, markdownPath, root) {

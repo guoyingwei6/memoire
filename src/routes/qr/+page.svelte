@@ -15,7 +15,7 @@
 
 <section class="qr-page">
   <p>Scan this code to open {config.title}.</p>
-  <img src={data.image} alt={`QR Code for ${config.title}`} width="640" height="640" />
+  <img src={data.image} alt={`QR Code for ${config.title}`} width="320" height="320" />
   <a href={data.target}>{data.target}</a>
 </section>
 

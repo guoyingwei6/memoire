@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { parseNoteConfiguration } from '../src/lib/config/index-note.js';
 import {
+  RESERVED_ROOT_SLUGS,
   customSlugSegment,
   isDiscoverable,
   isMenuVisible,
+  isReservedRoute,
   isUnderscoreDraft,
   nearestExistingParentRoute,
   publicRouteSegment,
@@ -70,5 +72,13 @@ const availableRoutes = new Map([
 assert.equal(nearestExistingParentRoute('/blog/draft-only/', availableRoutes), '/blog/');
 assert.equal(nearestExistingParentRoute('/unknown/nested/', availableRoutes), '/');
 assert.equal(nearestExistingParentRoute(null, availableRoutes), null);
+
+assert.equal(RESERVED_ROOT_SLUGS.has('api'), true);
+assert.equal(RESERVED_ROOT_SLUGS.has('404'), true);
+assert.equal(isReservedRoute('/api/'), true);
+assert.equal(isReservedRoute('/api/settings/'), true);
+assert.equal(isReservedRoute('/404/'), true);
+assert.equal(isReservedRoute('/blog/api/'), false);
+assert.equal(isReservedRoute('/blog/'), false);
 
 console.log('Content visibility policy tests passed.');

@@ -137,5 +137,32 @@ assert.match(xml, /<description>Summary &amp; &lt;markup&gt;\.<\/description>/);
 assert.match(xml, /<description>1 photo<\/description>/);
 assert.match(xml, /<description>3 photos<\/description>/);
 assert.doesNotMatch(xml, /Private draft marker|Footer contact marker|Unlisted marker/);
+assert.match(xml, /<rss version="2\.0" xmlns:atom="http:\/\/www\.w3\.org\/2005\/Atom">/);
+assert.match(xml, /<atom:link href="https:\/\/example\.com\/moire\/blog\/feed\.xml" rel="self" type="application\/rss\+xml"\/>/);
+assert.match(xml, /<language>en<\/language>/);
+assert.match(xml, /<lastBuildDate>Sat, 25 Jul 2026 03:04:05 GMT<\/lastBuildDate>/);
+
+const sixtyPosts = Array.from({ length: 60 }, (_, index) => {
+  const day = String((index % 28) + 1).padStart(2, '0');
+  const month = String(Math.floor(index / 28) + 1).padStart(2, '0');
+  return post({
+    route: `/blog/post-${index + 1}/`,
+    title: `Post ${index + 1}`,
+    created: `2026-${month}-${day}T00:00:00.000Z`
+  });
+});
+const cappedXml = renderRssFeed({
+  siteUrl: 'https://example.com',
+  channelTitle: 'Capped',
+  channelRoute: '/',
+  description: 'Cap test',
+  language: 'zh-CN',
+  posts: sixtyPosts
+});
+assert.equal((cappedXml.match(/<item>/g) ?? []).length, 50, 'RSS feeds must cap output at 50 most recent posts');
+assert.match(cappedXml, /<language>zh-CN<\/language>/);
+assert.match(cappedXml, /<atom:link href="https:\/\/example\.com\/feed\.xml" rel="self" type="application\/rss\+xml"\/>/);
+assert.match(cappedXml, /<title>Post 60<\/title>/, 'newest post must be included');
+assert.doesNotMatch(cappedXml, /<title>Post 1<\/title>/, 'oldest posts beyond 50 must be excluded');
 
 console.log('Root and per-Collection RSS feed tests passed.');

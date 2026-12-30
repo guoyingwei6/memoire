@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import {
   normalizePropertyName,
@@ -8,6 +8,8 @@ import {
   parseIndexNoteConfiguration,
   parseNoteConfiguration
 } from '../../src/lib/config/index-note.js';
+
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 const args = new Map();
 for (let index = 2; index < process.argv.length; index += 1) {
@@ -29,15 +31,33 @@ const syncRemote = args.get('sync-remote') !== 'false';
 const rootFolder = args.get('root') || process.env.MEMOIRE_NOTES_ROOT || 'Memoire';
 const commitPrefix = args.get('commit-prefix') || 'Sync Apple Notes snapshot';
 
+function rotateLogIfNeeded(filePath, maxBytes = MAX_LOG_BYTES) {
+  try {
+    const info = statSync(filePath);
+    if (info.isFile() && info.size > maxBytes) {
+      renameSync(filePath, `${filePath}.1`);
+    }
+  } catch {
+    // Log file does not exist yet or cannot be rotated.
+  }
+}
+
 function run(command, commandArgs, options = {}) {
   const printable = [command, ...commandArgs].join(' ');
   if (dryRun && options.mutates) {
     console.log(`[dry-run] ${printable}`);
     return { status: 0, stdout: '', stderr: '' };
   }
+  const defaultTimeout = (command === 'git' || command === 'gh') ? 30_000 : 120_000;
   const result = spawnSync(command, commandArgs, {
     encoding: 'utf8',
-    stdio: options.capture ? 'pipe' : 'inherit'
+    stdio: options.capture ? 'pipe' : 'inherit',
+    timeout: options.timeout ?? defaultTimeout,
+    env: {
+      ...process.env,
+      ...(command === 'git' ? { GIT_TERMINAL_PROMPT: '0' } : {}),
+      ...options.env
+    }
   });
   if (result.error) throw result.error;
   if (result.status !== 0 && !options.allowFailure) {
@@ -308,7 +328,8 @@ async function assertNotPublicGitHubRepoIfLocked(snapshotData) {
   }
   const ghRes = spawnSync('gh', ['api', `repos/${repoInfo.owner}/${repoInfo.repo}`, '--jq', '.private'], {
     encoding: 'utf8',
-    stdio: 'pipe'
+    stdio: 'pipe',
+    timeout: 15_000
   });
   if (!ghRes.error && ghRes.status === 0) {
     const visibility = ghRes.stdout.trim();
@@ -383,132 +404,258 @@ for (const repoPath of [snapshotRepoPath, mediaRepoPath, routesRepoPath]) {
 
 const publishRepoPaths = [snapshotRepoPath, mediaRepoPath, routesRepoPath];
 const exportPrefix = relative(repoRoot, snapshotDir).split(sep).join('/');
+const logDir = resolve(repoRoot, 'logs');
+rotateLogIfNeeded(resolve(logDir, 'launchd.out.log'));
+rotateLogIfNeeded(resolve(logDir, 'launchd.err.log'));
+rotateLogIfNeeded(resolve(logDir, 'notes-export-last.json'));
+rotateLogIfNeeded(resolve(logDir, 'notes-publish-last.json'));
 
-const previousSnapshot = skipExport
-  ? readCommittedSnapshot(snapshotRepoPath)
-  : (existsSync(snapshotPath) ? readJson(snapshotPath, 'previous snapshot') : null);
-const candidatePath = resolve(repoRoot, 'logs', 'public-notes.candidate.json');
-const candidateRoutesPath = resolve(repoRoot, 'logs', 'note-routes.candidate.json');
+if (syncRemote && !dryRun) {
+  run('git', ['fetch', remote, branch], {
+    mutates: true,
+    timeout: 30_000,
+    env: { GIT_TERMINAL_PROMPT: '0' }
+  });
+}
 
-let targetSnapshot = previousSnapshot;
-let health = null;
-let prunedFiles = 0;
+function isInsideExportPrefix(filePath) {
+  return filePath === exportPrefix || filePath.startsWith(`${exportPrefix}/`);
+}
 
-if (!skipExport) {
-  mkdirSync(dirname(candidatePath), { recursive: true });
-  const beforeMediaFiles = listMediaFiles(mediaPath);
-  try {
-    run('node', [
-      'scripts/notes/export-macos-notes.mjs',
-      '--root',
-      rootFolder,
-      '--out',
-      candidatePath,
-      '--previous',
-      snapshotPath,
-      '--media-dir',
-      mediaPath,
-      '--routes-file',
-      routesPath,
-      '--routes-out',
-      candidateRoutesPath,
-      '--prune-media',
-      'false'
-    ]);
+function hasDirtyTrackedOutsideExport() {
+  const statusLines = run('git', ['status', '--porcelain', '--untracked-files=no'], { capture: true })
+    .stdout.split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter(Boolean);
+  return statusLines.some((line) => {
+    const filePath = line.slice(3).trim();
+    return filePath && !isInsideExportPrefix(filePath);
+  });
+}
 
-    if (!existsSync(candidatePath)) {
-      throw new Error(`Candidate snapshot does not exist after export: ${candidatePath}`);
+function pullRebaseWithConflictRecovery({ allowReset }) {
+  const rebaseRes = run('git', ['pull', '--rebase', remote, branch], {
+    mutates: true,
+    allowFailure: true,
+    capture: true,
+    timeout: 30_000,
+    env: { GIT_TERMINAL_PROMPT: '0' }
+  });
+  if (rebaseRes.status === 0) return { conflictRecovered: false };
+
+  const conflictedFiles = run('git', ['diff', '--name-only', '--diff-filter=U'], {
+    capture: true,
+    allowFailure: true
+  }).stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+
+  const onlyExportConflicts = conflictedFiles.length > 0 && conflictedFiles.every(isInsideExportPrefix);
+  run('git', ['rebase', '--abort'], { mutates: true, allowFailure: true, timeout: 30_000 });
+
+  if (!allowReset || !onlyExportConflicts) {
+    if (rebaseRes.stderr) process.stderr.write(rebaseRes.stderr);
+    throw new Error(`git pull --rebase ${remote} ${branch} failed${conflictedFiles.length ? ` (conflicts: ${conflictedFiles.join(', ')})` : ''}`);
+  }
+  assertOnlyExportCommitsAhead(exportPrefix);
+  if (hasDirtyTrackedOutsideExport()) {
+    throw new Error('Refusing to reset export branch while unrelated tracked files have uncommitted changes.');
+  }
+  run('git', ['reset', '--keep', `${remote}/${branch}`], { mutates: true, timeout: 30_000 });
+  run('git', ['checkout', `${remote}/${branch}`, '--', exportPrefix], { mutates: true, timeout: 30_000 });
+  return { conflictRecovered: true };
+}
+
+function runExportAndApply({ forceExport = false } = {}) {
+  const prevSnapshot = skipExport
+    ? readCommittedSnapshot(snapshotRepoPath)
+    : (existsSync(snapshotPath) ? readJson(snapshotPath, 'previous snapshot') : null);
+  const candidatePath = resolve(logDir, 'public-notes.candidate.json');
+  const candidateRoutesPath = resolve(logDir, 'note-routes.candidate.json');
+  const statePath = resolve(logDir, 'notes-export-state.json');
+
+  let nextSnapshot = prevSnapshot;
+  let nextHealth = null;
+  let nextPruned = 0;
+
+  if (!skipExport) {
+    mkdirSync(dirname(candidatePath), { recursive: true });
+    const beforeMediaFiles = listMediaFiles(mediaPath);
+    try {
+      const exportArgs = [
+        'scripts/notes/export-macos-notes.mjs',
+        '--root',
+        rootFolder,
+        '--out',
+        candidatePath,
+        '--previous',
+        snapshotPath,
+        '--media-dir',
+        mediaPath,
+        '--routes-file',
+        routesPath,
+        '--routes-out',
+        candidateRoutesPath,
+        '--state-file',
+        statePath,
+        '--prune-media',
+        'false'
+      ];
+      if (forceExport) {
+        exportArgs.push('--force', 'true');
+      }
+      const exportRes = run('node', exportArgs, { capture: true, timeout: 120_000 });
+      if (exportRes.stderr) process.stderr.write(exportRes.stderr);
+      let exportReport = null;
+      try {
+        exportReport = exportRes.stdout.trim() ? JSON.parse(exportRes.stdout) : null;
+      } catch {
+        // Non-JSON output falls through to candidatePath check.
+      }
+      if (exportReport?.skipped === true) {
+        return {
+          skipped: true,
+          targetSnapshot: prevSnapshot,
+          health: { previous: prevSnapshot ? snapshotMetrics(prevSnapshot) : null, current: prevSnapshot ? snapshotMetrics(prevSnapshot) : null, drops: [] },
+          prunedFiles: 0,
+          dryRunExit: false
+        };
+      }
+      if (exportRes.stdout) process.stdout.write(exportRes.stdout);
+
+      if (!existsSync(candidatePath)) {
+        throw new Error(`Candidate snapshot does not exist after export: ${candidatePath}`);
+      }
+
+      nextSnapshot = readJson(candidatePath, 'candidate snapshot');
+      nextHealth = assertSnapshotHealth(prevSnapshot, nextSnapshot);
+    } catch (error) {
+      cleanupNewFiles(mediaPath, beforeMediaFiles);
+      rmSync(candidatePath, { force: true });
+      rmSync(candidateRoutesPath, { force: true });
+      rmSync(statePath, { force: true });
+      throw error;
     }
 
-    targetSnapshot = readJson(candidatePath, 'candidate snapshot');
-    health = assertSnapshotHealth(previousSnapshot, targetSnapshot);
-  } catch (error) {
-    cleanupNewFiles(mediaPath, beforeMediaFiles);
-    rmSync(candidatePath, { force: true });
-    rmSync(candidateRoutesPath, { force: true });
-    throw error;
-  }
+    const candidateRaw = readFileSync(candidatePath, 'utf8');
+    const existingRaw = existsSync(snapshotPath) ? readFileSync(snapshotPath, 'utf8') : null;
+    const candidateRoutesRaw = existsSync(candidateRoutesPath) ? readFileSync(candidateRoutesPath, 'utf8') : null;
+    const existingRoutesRaw = existsSync(routesPath) ? readFileSync(routesPath, 'utf8') : null;
+    const changedContent = candidateRaw !== existingRaw || candidateRoutesRaw !== existingRoutesRaw;
 
-  const candidateRaw = readFileSync(candidatePath, 'utf8');
-  const existingRaw = existsSync(snapshotPath) ? readFileSync(snapshotPath, 'utf8') : null;
-  const candidateRoutesRaw = existsSync(candidateRoutesPath) ? readFileSync(candidateRoutesPath, 'utf8') : null;
-  const existingRoutesRaw = existsSync(routesPath) ? readFileSync(routesPath, 'utf8') : null;
-  const changedContent = candidateRaw !== existingRaw || candidateRoutesRaw !== existingRoutesRaw;
+    if (dryRun) {
+      cleanupNewFiles(mediaPath, beforeMediaFiles);
+      rmSync(candidatePath, { force: true });
+      rmSync(candidateRoutesPath, { force: true });
+      console.log(JSON.stringify({
+        changed: changedContent,
+        snapshot,
+        branch,
+        push,
+        dryRun: true,
+        health: nextHealth
+      }, null, 2));
+      return { dryRunExit: true };
+    }
 
-  if (dryRun) {
-    cleanupNewFiles(mediaPath, beforeMediaFiles);
-    rmSync(candidatePath, { force: true });
-    rmSync(candidateRoutesPath, { force: true });
-    console.log(JSON.stringify({
-      changed: changedContent,
-      snapshot,
-      branch,
-      push,
-      dryRun: true,
-      health
-    }, null, 2));
-    process.exit(0);
-  }
+    if (candidateRoutesRaw !== null && candidateRoutesRaw !== existingRoutesRaw) {
+      mkdirSync(dirname(routesPath), { recursive: true });
+      renameSync(candidateRoutesPath, routesPath);
+    } else {
+      rmSync(candidateRoutesPath, { force: true });
+    }
 
-  if (candidateRoutesRaw !== null && candidateRoutesRaw !== existingRoutesRaw) {
-    mkdirSync(dirname(routesPath), { recursive: true });
-    renameSync(candidateRoutesPath, routesPath);
+    if (candidateRaw !== existingRaw) {
+      mkdirSync(dirname(snapshotPath), { recursive: true });
+      renameSync(candidatePath, snapshotPath);
+    } else {
+      rmSync(candidatePath, { force: true });
+    }
+    nextPruned = pruneUnreferencedMedia(mediaPath, nextSnapshot);
   } else {
-    rmSync(candidateRoutesPath, { force: true });
+    if (!existsSync(snapshotPath)) {
+      throw new Error(`Snapshot does not exist: ${snapshot}`);
+    }
+    nextSnapshot = readJson(snapshotPath, 'snapshot');
+    nextHealth = assertSnapshotHealth(prevSnapshot, nextSnapshot);
+    if (!dryRun) {
+      nextPruned = pruneUnreferencedMedia(mediaPath, nextSnapshot);
+    }
   }
 
-  if (candidateRaw !== existingRaw) {
-    mkdirSync(dirname(snapshotPath), { recursive: true });
-    renameSync(candidatePath, snapshotPath);
-  } else {
-    rmSync(candidatePath, { force: true });
-  }
-  prunedFiles = pruneUnreferencedMedia(mediaPath, targetSnapshot);
-} else {
-  if (!existsSync(snapshotPath)) {
-    throw new Error(`Snapshot does not exist: ${snapshot}`);
-  }
-  targetSnapshot = readJson(snapshotPath, 'snapshot');
-  health = assertSnapshotHealth(previousSnapshot, targetSnapshot);
-  if (!dryRun) {
-    prunedFiles = pruneUnreferencedMedia(mediaPath, targetSnapshot);
-  }
+  return {
+    skipped: false,
+    targetSnapshot: nextSnapshot,
+    health: nextHealth,
+    prunedFiles: nextPruned,
+    dryRunExit: false
+  };
 }
+
+let exported = runExportAndApply();
+if (exported.dryRunExit) process.exit(0);
+
+let targetSnapshot = exported.targetSnapshot;
+let health = exported.health;
+let prunedFiles = exported.prunedFiles;
 
 if (push && !dryRun) {
   await assertNotPublicGitHubRepoIfLocked(targetSnapshot);
 }
 
-const existingPublishPaths = publishRepoPaths.filter((repoPath) => existsSync(resolve(repoRoot, repoPath)));
-const changed = porcelain(publishRepoPaths);
+let existingPublishPaths = publishRepoPaths.filter((repoPath) => existsSync(resolve(repoRoot, repoPath)));
+let changed = porcelain(publishRepoPaths);
 if (!changed) {
   const unpushed = assertOnlyExportCommitsAhead(exportPrefix);
   if (unpushed > 0 && push && !dryRun) {
     if (syncRemote) {
-      run('git', ['pull', '--rebase', remote, branch], { mutates: true });
+      const recovery = pullRebaseWithConflictRecovery({ allowReset: !skipExport });
+      if (recovery.conflictRecovered) {
+        exported = runExportAndApply({ forceExport: true });
+        targetSnapshot = exported.targetSnapshot;
+        health = exported.health;
+        prunedFiles = exported.prunedFiles;
+        await assertNotPublicGitHubRepoIfLocked(targetSnapshot);
+        existingPublishPaths = publishRepoPaths.filter((repoPath) => existsSync(resolve(repoRoot, repoPath)));
+        changed = porcelain(publishRepoPaths);
+        if (!changed) {
+          console.log(JSON.stringify({
+            changed: false,
+            snapshot,
+            branch,
+            pushed: false,
+            conflictRecovered: true,
+            prunedFiles,
+            health
+          }, null, 2));
+          process.exit(0);
+        }
+      }
     }
-    assertOnlyExportCommitsAhead(exportPrefix);
-    run('git', ['push', remote, `${branch}:${branch}`], { mutates: true });
+    if (!changed) {
+      assertOnlyExportCommitsAhead(exportPrefix);
+      run('git', ['push', remote, `${branch}:${branch}`], { mutates: true, timeout: 30_000 });
+      console.log(JSON.stringify({
+        changed: false,
+        snapshot,
+        branch,
+        pushed: true,
+        retriedUnpushedCommits: unpushed,
+        prunedFiles,
+        health
+      }, null, 2));
+      process.exit(0);
+    }
+  } else {
     console.log(JSON.stringify({
       changed: false,
+      skipped: exported.skipped,
       snapshot,
       branch,
-      pushed: true,
-      retriedUnpushedCommits: unpushed,
+      pushed: false,
       prunedFiles,
       health
     }, null, 2));
     process.exit(0);
   }
-  console.log(JSON.stringify({
-    changed: false,
-    snapshot,
-    branch,
-    pushed: false,
-    prunedFiles,
-    health
-  }, null, 2));
-  process.exit(0);
 }
 
 const message = `${commitPrefix}: ${new Date().toISOString().slice(0, 10)}`;
@@ -529,28 +676,49 @@ if (push) {
   assertOnlyExportCommitsAhead(exportPrefix);
 }
 
-run('git', ['add', '-A', '--', ...existingPublishPaths], { mutates: true });
-const stagedAfterAdd = stagedFiles();
-const invalidStaged = stagedAfterAdd.filter((file) => (
-  file !== exportPrefix && !file.startsWith(`${exportPrefix}/`)
-));
-if (!stagedAfterAdd.length || invalidStaged.length) {
-  throw new Error(`Refusing to commit unexpected staged files: ${invalidStaged.join(', ') || '(none)'}`);
+function commitExportPaths() {
+  run('git', ['add', '-A', '--', ...existingPublishPaths], { mutates: true });
+  const stagedAfterAdd = stagedFiles();
+  const invalidStaged = stagedAfterAdd.filter((file) => (
+    file !== exportPrefix && !file.startsWith(`${exportPrefix}/`)
+  ));
+  if (!stagedAfterAdd.length || invalidStaged.length) {
+    throw new Error(`Refusing to commit unexpected staged files: ${invalidStaged.join(', ') || '(none)'}`);
+  }
+  run('git', ['commit', '-m', message, '--', ...stagedAfterAdd], { mutates: true });
+  assertNoStagedFiles('after commit');
 }
-run('git', ['commit', '-m', message, '--', ...stagedAfterAdd], { mutates: true });
-assertNoStagedFiles('after commit');
+
+commitExportPaths();
 
 let pushed = false;
+let conflictRecovered = false;
 if (push) {
   if (syncRemote) {
-    run('git', ['pull', '--rebase', remote, branch], { mutates: true });
+    const recovery = pullRebaseWithConflictRecovery({ allowReset: !skipExport });
+    if (recovery.conflictRecovered) {
+      conflictRecovered = true;
+      exported = runExportAndApply({ forceExport: true });
+      targetSnapshot = exported.targetSnapshot;
+      health = exported.health;
+      prunedFiles = exported.prunedFiles;
+      await assertNotPublicGitHubRepoIfLocked(targetSnapshot);
+      existingPublishPaths = publishRepoPaths.filter((repoPath) => existsSync(resolve(repoRoot, repoPath)));
+      changed = porcelain(publishRepoPaths);
+      if (changed) {
+        commitExportPaths();
+      }
+    }
   }
   assertOnlyExportCommitsAhead(exportPrefix);
-  run('git', ['push', remote, `${branch}:${branch}`], { mutates: true });
-  pushed = true;
+  if (conflictRecovered && !changed) {
+    pushed = false;
+  } else {
+    run('git', ['push', remote, `${branch}:${branch}`], { mutates: true, timeout: 30_000 });
+    pushed = true;
+  }
 }
 
-const logDir = resolve('logs');
 mkdirSync(logDir, { recursive: true });
 writeFileSync(resolve(logDir, 'notes-publish-last.json'), `${JSON.stringify({
   changed: true,
@@ -558,6 +726,7 @@ writeFileSync(resolve(logDir, 'notes-publish-last.json'), `${JSON.stringify({
   branch,
   prunedFiles,
   health,
+  conflictRecovered,
   commit: output('git', ['rev-parse', 'HEAD']),
   pushed,
   at: new Date().toISOString()

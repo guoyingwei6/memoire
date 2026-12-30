@@ -1,5 +1,6 @@
 import { resolve } from '$app/paths';
 import type { LayoutServerLoad } from './$types';
+import type { ContentRouteLink } from '#lib/content.ts';
 import { getFooterEntries, getRecord, getSectionEntries } from '#lib/server/content.ts';
 import { mergeNavigation } from '#lib/server/navigation.js';
 import { config } from '../../moire.config';
@@ -22,23 +23,28 @@ const isPublicLink = (item: { href: string; external?: boolean }): boolean => {
 };
 
 const base = resolve('').slice(0, -1);
+const configuredNavigation = config.navigation.filter(isPublicLink);
+const headerNavigation = config.headerNavigation.filter(isPublicLink);
+const footerLinks = config.footerLinks.filter(isPublicLink);
+const configuredFooterRoutes = new Set(footerLinks.map((item) => item.href));
+const navigation = config.autoDiscoverNavigation
+  ? mergeNavigation(
+      configuredNavigation,
+      getSectionEntries('/').filter((entry) => entry.kind === 'section')
+    )
+  : configuredNavigation;
+const footerEntries: ContentRouteLink[] = getFooterEntries()
+  .filter((entry) => !configuredFooterRoutes.has(entry.route))
+  .map(({ route, title }) => ({ route, title }));
 
 export const load: LayoutServerLoad = ({ url }) => {
-  const topLevelSections = getSectionEntries('/')
-    .filter((entry) => entry.kind === 'section');
   const localPath = base && url.pathname.startsWith(base) ? url.pathname.slice(base.length) || '/' : url.pathname;
   const currentRecord = getRecord(localPath);
-  const configuredNavigation = config.navigation.filter(isPublicLink);
-  const headerNavigation = config.headerNavigation.filter(isPublicLink);
-  const footerLinks = config.footerLinks.filter(isPublicLink);
-  const configuredFooterRoutes = new Set(footerLinks.map((item) => item.href));
 
   return {
-    navigation: config.autoDiscoverNavigation
-      ? mergeNavigation(configuredNavigation, topLevelSections)
-      : configuredNavigation,
+    navigation,
     headerNavigation,
-    footerEntries: getFooterEntries().filter((entry) => !configuredFooterRoutes.has(entry.route)),
+    footerEntries,
     footerLinks,
     showFooter: currentRecord?.options.showNoteFooter ?? config.features.footer
   };

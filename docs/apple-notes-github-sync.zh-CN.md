@@ -82,6 +82,7 @@ Memoire
 
 ### 图片与图库
 
+- 在 Base64 编码及传入 WebKit 桥接前，`Memoire-Sync` 会在端侧原生将内联 `data:image/...` 载荷替换为轻量 `1x1` GIF 占位符（`data:image/gif;base64,R0lGODlhAQABAAAAACw=`），避免多图笔记在 WebKit 中发生 OOM 崩溃，同时保持 `DATA_IMAGE_RE`（`/data:image\//i`）占位计数 100% 一致。
 - 静态图片（JPEG、PNG、HEIC、HEIF、WebP、AVIF、TIFF、BMP 等）在端侧处理：当宽或高超过 `1920px` 时等比缩放最长边至 `1920px`，再转为 JPEG（质量 `0.85`）并去除 EXIF 元数据。
 - GIF 图片保留原文件字节与动图特性，不转码为 JPEG，且单文件上限同样为 `15 MB`（`15728640` 字节）；超出时弹窗提示优化或改用外部链接并中止同步。
 - 媒体按内容 32 位小写 MD5 命名与去重，存放于 `notes-export/media/<32位MD5>.<ext>`。
@@ -90,28 +91,33 @@ Memoire
 
 ### 非图片附件
 
-- 仅允许与 `src/lib/server/content.ts` 中 `assetModules` 一致的非图片扩展名：`pdf`、`m4a`、`mp3`、`aac`、`wav`、`ogg`、`oga`、`mp4`、`m4v`、`mov`、`webm`、`zip`、`csv`、`txt`、`doc`、`docx`、`xls`、`xlsx`、`ppt`、`pptx`、`key`、`numbers`、`pages`、`bin`（已移除 `.svg`），同步至 `notes-export/media/attachments/<32位MD5>.<ext>`。
-- 未列入上述白名单的非图片扩展名（例如 `.svg`、`.md`、`.json`、`.rtf`）会在上传前直接拒绝并弹窗中止本次同步。
+- `Memoire-Sync` 扩展了已知非图片扩展名列表（`@isKnownFileExt`），避免 `.md`、`.json`、`.yaml`、`.xml`、`.html`、`.rtf`、`.svg`、源码与压缩包等误走 `getImages(att)` 图片探测逻辑。
+- 实际允许上传的扩展名列表（`@isAllowedUploadExt`）仍严格与 `src/lib/server/content.ts` 中 `assetModules` 一致：`pdf`、`m4a`、`mp3`、`aac`、`wav`、`ogg`、`oga`、`mp4`、`m4v`、`mov`、`webm`、`zip`、`csv`、`txt`、`doc`、`docx`、`xls`、`xlsx`、`ppt`、`pptx`、`key`、`numbers`、`pages`、`bin`（已移除 `.svg`），同步至 `notes-export/media/attachments/<32位MD5>.<ext>`。
+- 未列入上传白名单的非图片扩展名（例如 `.svg`、`.md`、`.json`、`.rtf`）会在上传前直接拒绝并弹窗中止本次同步，避免 Cloudflare Pages 构建因未打包资源失败。
 - 单文件大小上限为 `15 MB`（`15728640` 字节），同时适用于非图片附件与 GIF。超出上限时，快捷指令会弹窗提示改用外部链接并中止本次同步。
 - 若读取到空文件 MD5（`d41d8cd98f00b204e9800998ecf8427e`），说明 iCloud 尚未将该附件下载到本地；快捷指令会弹窗提示先在备忘录 App 中打开对应笔记后再重试。
 
 ### 增量复用、内链与改名别名
 
+- 全量笔记预检循环改用紧凑的 `\u241e`/`\u241f` 分隔记录，移除逐篇 Base64 编码与 O(N²) 字符串拼接（循环外一次 `joinText`；`snapshot-planner.js` 同时向后兼容原始 `\u001e`/`\u001f` 与旧版管道符+Base64 行）。
 - 每次运行先调用 `GET /repos/{owner}/{repo}` 读取仓库可见性（`private`），再拉取分支引用与 `HEAD` 提交的完整 Git 树（若返回 `truncated === true` 则中止），并索引 `notes-export/media/**` 及 `public-notes.json`、`note-routes.json` 的 blob SHA。
 - 读取 `notes-export/public-notes.json` 和 `notes-export/note-routes.json` 时通过 `GET /git/blobs/{sha}` 获取，避开 GitHub `/contents/` 接口的 `1 MB` 限制。
-- 与上一份快照匹配时，优先按 `(sectionKey, createdIso, name)` 匹配，其次按唯一的 `createdIso` 追踪改名或跨栏目移动；若本地匹配到的笔记修改时间早于远端记录，会中止并提示等待 iCloud 同步完成，避免回滚远端较新内容。对于根 `index` 笔记，修改时间回退检查仅在继续同一份 `shortcuts-cherri` 根笔记（规范化 `root_folder` 名称与 `createdIso` 均匹配）时执行，因此首次从示例站点迁移允许本地 `index` 时间戳更早。
-- `snapshot-planner.js` 会在规划阶段检查复用笔记，`note-processor.js` 与 `Memoire-Sync` 则会在上传**该篇笔记自身**的图片/附件 blob 及创建 Git tree/commit 之前校验每篇变动笔记的锁定表：若表格包含锁定键（`password`、`密码`、`locked`、`锁定`、`private`）但缺少有效的 `name | value` 表头行（管道表还需分隔行及匹配列数），或密码为空，立即中止同步。密码单元格原样保留特殊 Markdown 字符。若在**公开仓库**中检测到密码/锁定设置，同步会在上传该笔记正文或媒体 blob 前中止，且不创建任何 Git 提交（同轮运行中若排在前面的非锁定变动笔记已先上传 blob，则会留在未引用状态；详见 [单篇笔记密码锁](./configuration.zh-CN.md#单篇笔记密码锁)）。
-- 当未变动笔记的 `modified`、`name`、`pinned`、`tags` 均一致，且其引用的媒体与附件均存在于远端 Git 树中时，直接复用旧记录，不重复上传。
+- 快照比较与匹配将 `created` / `modified` 时间戳统一按**整秒粒度**（`Math.floor(Date.parse(iso) / 1000)`）比对，避免 Mac 毫秒级与 iOS 整秒级时间戳来回触发重传或误报时间回退。菜单 URL 会安全 `decodeURIComponent` 百分号编码的中文路径（同时拦截编码后的路径穿越），自定义 `slug` 统一执行 NFC 规范化。
+- 与上一份快照匹配时，优先按 `(sectionKey, createdSec, name)` 匹配，其次按唯一的 `createdSec` 追踪改名或跨栏目移动；若本地匹配到的笔记修改时间（整秒）早于远端记录，会中止并提示等待 iCloud 同步完成，避免回滚远端较新内容。对于根 `index` 笔记，修改时间回退检查仅在继续同一份 `shortcuts-cherri` 根笔记（规范化 `root_folder` 名称与 `createdSec` 均匹配）时执行，因此首次从示例站点迁移允许本地 `index` 时间戳更早。
+- 当存在变动笔记（`todoCount > 0`）时，`Memoire-Sync` 会在上传**任何**媒体或附件 blob 之前，通过**单次批量** `note-processor.js` WebKit 调用一次性转换全部变动笔记（每篇仅执行一次 `DOMParser` 与单趟实体解码）。若表格包含锁定键（`password`、`密码`、`locked`、`锁定`、`private`）但缺少有效的 `name | value` 表头行（管道表还需分隔行及匹配列数），或密码为空，立即中止同步。密码单元格原样保留特殊 Markdown 字符。若在**公开仓库**中检测到密码/锁定设置，`lockedPublicSlot` 会在零 blob 上传、零 Git 提交的前提下中止同步（详见 [单篇笔记密码锁](./configuration.zh-CN.md#单篇笔记密码锁)）。
+- 当未变动笔记的整秒级 `modified`、`name`、`pinned`、`tags` 均一致，且其引用的媒体与附件均存在于远端 Git 树中时，直接复用旧记录（并保留远端原始时间戳精度），不重复上传。
+- 已上传的 blob SHA 会持久化到 `iCloud Drive/Shortcuts/memoire-sync-blobs.json`（缺失时不弹窗、不报错），多图上传中断后再次运行可断点续传；单轮每新上传 25 个 blob 会自动 `wait(1)` 秒规避 GitHub 二级限流。分支 `PATCH` 成功后重置为 `"{}"`（若 `POST /git/trees` 报告过期/缺失 SHA 也会自动清空）。
 - 笔记改名或移动时，会保留原有的 `id` / `uuid`，并将旧规范路径追加至 `notes-export/note-routes.json` 的 `aliases` 字段，维持旧 URL 重定向。
 - **内部笔记链接边界**：构建脚本在 `note.markdown` 路径下仍会解析 `[文本](applenotes:note/...)` / `[文本](x-coredata://...)` 内链，但仅当目标笔记已携带真实 UUID/PK（例如从 Mac 导出器迁移而来的既有笔记）时才可解析。仅通过 Apple 快捷指令新建并同步的新笔记不暴露 Notes UUID，无法作为 `applenotes:` 内链目标。
 
 ## 原子提交与安全保护
 
-- **单次原子提交**：通过 Git Data API（`POST /git/blobs` -> `POST /git/trees` -> `POST /git/commits` -> `PATCH /git/refs/heads/<branch>`）在单个提交中完成变更（提交信息格式 `sync(notes): <summary>`），仅写入 `notes-export/**`（`public-notes.json`、`note-routes.json`、新增媒体/附件），不会改动 `site.config.json` 或其他仓库文件。
+- **单次原子提交与独立快照 Blob**：通过 Git Data API（`POST /git/blobs` -> `POST /git/trees` -> `POST /git/commits` -> `PATCH /git/refs/heads/<branch>`）在单个提交中完成变更（提交信息格式 `sync(notes): <summary>`），仅写入 `notes-export/**`（`public-notes.json`、`note-routes.json`、新增媒体/附件），不会改动 `site.config.json` 或其他仓库文件。`public-notes.json` 变动时会先作为独立 Git blob 上传，再以 `__MOIRE_PUBLIC_NOTES_BLOB_SHA__` 占位符写入树结构，避免在 `POST /git/trees` 中内联多 MB JSON。
+- **`409`/`422` 非快进冲突自动重试**：当 `PATCH /git/refs/heads/<branch>` 失败（例如并发 `/settings/` 提交）时，`Memoire-Sync` 会自动重新拉取 `ref -> commit -> tree`，重跑 `index_tree` 与 `build_commit`（复用已上传的 blob SHA，含 `public-notes.json`）并自动重试 1 次；若远端 `public-notes.json` 或 `note-routes.json` 本身被另一设备并发修改，则会保留已上传 blob 缓存并安全暂停，绝不覆盖他人变更。
 - **前置重名 URL 校验**：提交前，`snapshot-planner.js` 会检查同一栏目下规范化后的笔记路由是否重复（例如两篇笔记都解析为 `/blog/my-note/`），若冲突则直接中止并提示重命名其中一篇或在 `name | value` 表中指定自定义 `slug`。
 - **孤儿媒体清理**：上一份快照曾引用、但本次已不再被任何公开笔记引用的 `notes-export/media/**` 文件，会在同一次 Git Tree 提交中以 `sha: null` 一并删除（未在上一份快照中记录的手工文件不会被误删）。
-- **首次同步 / 新增栏目预览与骤降确认**：在首次 `shortcuts-cherri` 同步以及每次相较上一快照出现新栏目时，`Memoire-Sync` 会弹出确认预览，列出目标仓库可见性（`Private` 或 `Public`）、栏目、笔记数量和最多 2 个示例标题，并提醒核对未匹配到同名的私密文件夹。该提示与内容骤降保护（上一快照公开笔记数 `>= 2` 且下降超过 `50%`，或此前非空公开栏目整体消失）合并展示，并明确说明确认操作仅更新远端 GitHub 快照，不会删除 Apple Notes 中的笔记。首次同步覆盖示例站点时，确认后即可在单次提交中替换示例笔记并自动清理全部 6 张示例图片。
-- **静默无变化模式**：顶部配置项 `notify_on_noop` 默认为 `false`。未检测到变更时直接静默退出，不创建空提交也不打扰用户，适合配合 iOS 个人自动化「当备忘录关闭时」自动运行。若需要每次收到提示，可手动改为 `true`。
+- **首次同步 / 新增栏目预览与骤降确认**：在首次 `shortcuts-cherri` 同步以及每次相较上一快照出现新栏目时，`Memoire-Sync` 会弹出确认预览，列出目标仓库可见性（`Private` 或 `Public`）、栏目、笔记数量和最多 2 个示例标题，并提醒核对未匹配到同名的私密文件夹。该提示与内容骤降保护（上一快照公开笔记数 `>= 2` 且下降超过 `50%`，或此前非空公开栏目整体消失）合并展示，并明确说明确认操作仅更新远端 GitHub 快照，不会删除 Apple Notes 中的笔记。传入快捷指令输入 `"auto"` 时，骤降确认会改为非阻塞横幅安全暂停而不会弹窗卡住。首次同步覆盖示例站点时，确认后即可在单次提交中替换示例笔记并自动清理全部 6 张示例图片。
+- **静默无变化与瞬态网络错误横幅**：`notify_on_noop` 默认 `false`（无变化不打扰），`silent_network_errors` 默认 `true`，因此网络波动或 GitHub API 瞬态故障（`repoMeta`、`ref`、`commit`、`tree`、`blob`、`newTree`、`newCommit`、`patch`）默认以非阻塞横幅（`Sync paused: ...`）提示，适合配合 iOS 个人自动化「当备忘录关闭时」自动运行。传入快捷指令输入 `"manual"` 可强制对网络错误弹出模态 `alert()`，传入 `"auto"` 强制静默横幅，传入 `"force"` 跳过本地指纹预检。用户配置错误（缺少 Token/仓库、缺失或重复根 `index`、公开仓库含锁定笔记、不支持格式或 `> 15 MB` 附件）仍保持模态弹窗提示。
 
 ## 快照格式与向后兼容
 
@@ -173,6 +179,14 @@ pnpm shortcut:build
 MEMOIRE_SKIP_LOCAL_CONFIG=1 MEMOIRE_SIGN_MODE=anyone node shortcuts/build.mjs
 ```
 
+在 Linux 或其他不含 `/usr/bin/plutil` 与 `/usr/bin/shortcuts sign` 的环境中，可传入 `--verify-only`（或 `MEMOIRE_VERIFY_ONLY=1`）执行 Cherri 编译并回退至 Python 3 `plistlib` 完成结构与参数校验（跳过签名）：
+
+```sh
+MEMOIRE_SKIP_LOCAL_CONFIG=1 node shortcuts/build.mjs --verify-only
+```
+
+> **一次性重装提醒：** 从旧版 `Memoire-Sync` 升级的现有用户，须在 Mac 上执行一次 `pnpm shortcut:build` 并重新导入 `shortcuts/dist/Memoire-Sync.shortcut`（或导入更新后的 GitHub Release），以生效 `1x1` GIF 预剥离、批量转换、`silent_network_errors`、`memoire-sync-blobs.json` 断点续传、`public-notes.json` 独立 blob 上传与 `409`/`422` 自动重试。
+
 切勿对外分享包含个人 Token 或本地配置的 `.shortcut` 文件。
 
 ### 快捷指令顶部配置项
@@ -188,12 +202,13 @@ MEMOIRE_SKIP_LOCAL_CONFIG=1 MEMOIRE_SIGN_MODE=anyone node shortcuts/build.mjs
 | `root_folder` | Apple Notes 公开父文件夹名（默认 `Memoire`，零文件夹 UUID 绑定）。本地构建自动保留 `Shortcuts.sqlite` 中 `Memoire-Sync` 的自定义值，并支持 `MEMOIRE_ROOT_FOLDER` 覆盖；空白模板模式（`MEMOIRE_SKIP_LOCAL_CONFIG=1`）保留 `Memoire` 默认值。编译后按纯字面量文本写入，父文件夹改名只需改此处，无需重建 |
 | `notify_on_noop` | 默认 `false`（无变化静默退出） |
 | `enable_local_precheck` | 默认 `true`（将 `root_folder/index` 与白名单非草稿笔记的 MD5 指纹缓存到 `iCloud Drive/Shortcuts/memoire-sync-cache.txt`，仅改动私密笔记时 0 网络请求秒退；传入文本 `"force"` 可跳过预筛强制与远端对账） |
+| `silent_network_errors` | 默认 `true`（瞬态网络与 GitHub API 故障默认以非阻塞横幅提示而非模态 `alert()`；传入 `"manual"` 可强制弹出模态弹窗，传入 `"auto"` 强制静默横幅并在骤降确认时安全暂停） |
 
 ### iPhone 自动化建议（可选）
 
 1. 将 `Memoire-Sync.shortcut` 导入 iPhone 的快捷指令 App，先手动运行一次确认权限与首个提交正常。
-2. 按需在「自动化」中新建个人自动化，触发条件选择 **「App」->「备忘录」->「已关闭」**，设为「立即运行」，动作选择运行 `Memoire-Sync`。默认开启 `enable_local_precheck = true`，仅修改私密笔记时 **0 网络请求直接秒退**；仅在公开笔记有变动时才请求 GitHub 并提交（Cloudflare Pages Free 每月含 500 次构建额度）。
-3. 保持 `notify_on_noop = false`，这样浏览备忘录但未做改动时不会弹窗打扰。
+2. 按需在「自动化」中新建个人自动化，触发条件选择 **「App」->「备忘录」->「已关闭」**，设为「立即运行」，动作选择运行 `Memoire-Sync`（可按需传入文本 `"auto"`，让骤降确认也以横幅安全暂停而不阻塞）。默认开启 `enable_local_precheck = true`，仅修改私密笔记时 **0 网络请求直接秒退**；仅在公开笔记有变动时才请求 GitHub 并提交（Cloudflare Pages Free 每月含 500 次构建额度）。
+3. 保持 `notify_on_noop = false` 与 `silent_network_errors = true`，这样浏览备忘录未做改动或临时离线时不会弹窗打扰。
 
 ## 可选回退：macOS LaunchAgent
 

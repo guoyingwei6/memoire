@@ -6,9 +6,12 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const label = 'io.memoire.notes-sync';
-const interval = Number(process.env.MEMOIRE_NOTES_INTERVAL || '600');
+const interval = Number.isFinite(Number(process.env.MEMOIRE_NOTES_INTERVAL || '600')) && Number(process.env.MEMOIRE_NOTES_INTERVAL || '600') > 0
+  ? Math.floor(Number(process.env.MEMOIRE_NOTES_INTERVAL || '600'))
+  : 600;
 const rootFolder = (process.env.MEMOIRE_NOTES_ROOT || '').trim();
 const repoRoot = resolve(process.cwd());
+const logsDir = resolve(repoRoot, 'logs');
 const userId = String(process.getuid?.() ?? '').trim();
 const launchAgentsDir = resolve(homedir(), 'Library/LaunchAgents');
 const plistPath = resolve(launchAgentsDir, `${label}.plist`);
@@ -20,7 +23,8 @@ const command = process.argv[2] || 'status';
 function run(bin, args, options = {}) {
   const result = spawnSync(bin, args, {
     encoding: 'utf8',
-    stdio: options.capture ? 'pipe' : 'inherit'
+    stdio: options.capture ? 'pipe' : 'inherit',
+    timeout: options.timeout ?? 30_000
   });
   if (result.error) throw result.error;
   if (result.status !== 0 && !options.allowFailure) {
@@ -46,8 +50,8 @@ function escapeXml(value) {
 function renderPlist() {
   const template = readFileSync(templatePath, 'utf8');
   let rendered = template
-    .replaceAll('__NODE__', process.execPath)
-    .replaceAll('__WORKTREE__', repoRoot)
+    .replaceAll('__NODE__', escapeXml(process.execPath))
+    .replaceAll('__WORKTREE__', escapeXml(repoRoot))
     .replace('<integer>600</integer>', `<integer>${interval}</integer>`);
   if (rootFolder) {
     rendered = rendered.replace(
@@ -59,6 +63,7 @@ function renderPlist() {
 }
 
 function install() {
+  mkdirSync(logsDir, { recursive: true });
   mkdirSync(launchAgentsDir, { recursive: true });
   writeFileSync(plistPath, renderPlist());
   run('plutil', ['-lint', plistPath]);

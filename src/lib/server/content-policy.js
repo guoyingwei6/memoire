@@ -67,6 +67,29 @@ export function isMenuVisible(record) {
   return isDiscoverable(record) && record.options.showInMenu && !record.options.showInFooter;
 }
 
+export const RESERVED_ROOT_SLUGS = new Set([
+  '404',
+  'api',
+  'archive',
+  'feed.xml',
+  'qr',
+  'robots.txt',
+  'rss.xml',
+  'search',
+  'search.json',
+  'settings',
+  'sitemap.xml',
+  'tags'
+]);
+
+/** @param {string} route */
+export function isReservedRoute(route) {
+  const segments = route.normalize('NFC').toLocaleLowerCase().split('/').filter(Boolean);
+  if (!segments.length) return false;
+  if (segments.length === 1 && RESERVED_ROOT_SLUGS.has(segments[0])) return true;
+  return segments[0] === 'api';
+}
+
 /**
  * Find the closest existing folder record without requiring every physical
  * directory to contain an index note. This keeps metadata inheritance intact

@@ -83,8 +83,26 @@ const routesConfig = JSON.parse(await readFile(path.join(buildDirectory, '_route
 assert(Array.isArray(routesConfig.include) && routesConfig.include.includes('/api/settings*'), '_routes.json must route /api/settings* through the Worker');
 const headersConfig = await readFile(path.join(buildDirectory, '_headers'), 'utf8');
 assert.match(headersConfig, /X-Content-Type-Options:\s*nosniff/i, '_headers must set X-Content-Type-Options: nosniff');
+assert.match(headersConfig, /X-Frame-Options:\s*DENY/i, '_headers must set X-Frame-Options: DENY');
+assert.match(headersConfig, /Permissions-Policy:/i, '_headers must set Permissions-Policy');
+assert.match(headersConfig, /Content-Security-Policy:/i, '_headers must set Content-Security-Policy');
+assert.match(headersConfig, /^\s*!\s*Access-Control-Allow-Origin\s*$/m, '_headers must strip wildcard Access-Control-Allow-Origin by default');
+assert.match(
+	headersConfig,
+	/^\/feed\.xml\r?\n(?:[ \t]+[^\r\n]+\r?\n)*?[ \t]+Access-Control-Allow-Origin:\s*\*/m,
+	'_headers must allow CORS on /feed.xml'
+);
 assert.match(headersConfig, /\/_app\/immutable\/\*/, '_headers must match fingerprinted assets');
 assert.match(headersConfig, /public,\s*max-age=31536000,\s*immutable/, '_headers must cache immutable assets for one year');
+
+const forbiddenTemplateAssets = allBuildFiles.filter((file) =>
+	['avatar.png', 'pixel-idle.png', 'pixel-run.png'].includes(path.basename(file))
+);
+assert.equal(
+	forbiddenTemplateAssets.length,
+	0,
+	`build/ must not ship unused template assets: ${forbiddenTemplateAssets.map((file) => path.relative(buildDirectory, file)).join(', ')}`
+);
 
 const siteConfig = JSON.parse(await readFile(path.join(process.cwd(), 'site.config.json'), 'utf8'));
 const expectedSiteTitle = siteConfig.site.title;
