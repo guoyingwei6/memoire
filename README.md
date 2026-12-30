@@ -33,12 +33,12 @@ Write on iPhone or Mac and publish public Apple Notes straight to GitHub via the
 
 ## Highlights
 
-- **Standalone Apple Notes sync:** write on iPhone or Mac and push directly to GitHub with `Memoire-Sync` — no always-on Mac required, with silent network-error banners, batched note conversion, `memoire-sync-blobs.json` resume cache, and automatic `409`/`422` retry.
+- **Standalone Apple Notes sync:** write on iPhone or Mac and push directly to GitHub with `Memoire-Sync` — no always-on Mac required, with 0-network local precheck and non-blocking offline banners.
 - **Root `index` allowlist:** control navigation and public folders via the root `menu | url | type` native table and editable `root_folder`, with `_`-prefixed drafts and folders kept local.
 - **Rich notes and media:** Markdown, tables, `::moire-gallery` grids (`1920px` JPEG, EXIF stripped, GIF kept within `15 MB`), `<= 15 MB` allowlisted non-SVG attachments, native tags, and right-swipe pin.
 - **Native metadata and casual note lock:** configure pages with `name | value` tables (no `---` frontmatter) and optional build-time AES-256-GCM body locking on private repositories.
-- **Online `/settings/` workbench:** discreetly opened from your footer author name, with `site.lang`, 5 Montaigne/Memoire color presets, paired pickers, live preview, `Sign out`, and positive toggles saving to `site.config.json`.
-- **Fast static delivery:** prerendered HTML, content-addressed cached WebP (`<= 1920w`), on-demand `/search.json` (`noindex` on `/search/`), RSS with CORS, percent-encoded CJK Sitemap routes, CSP / baseline security headers, SWR caching, and 404.
+- **Online `/settings/` workbench:** discreetly opened from your footer author name, with `site.lang`, 5 Montaigne/Memoire color presets, paired pickers, live preview, and positive toggles saving to `site.config.json`.
+- **Fast static delivery:** prerendered HTML, content-addressed cached WebP (`<= 1920w`), on-demand `/search.json`, RSS, percent-encoded CJK Sitemap routes, and 404.
 
 ## Quick start
 
@@ -98,7 +98,7 @@ Open the Shortcut and fill in the top variables:
 
 Run `Memoire-Sync` once. Review the confirmation preview (and drop-protection prompt when replacing the starter demo) and confirm to publish your notes and prune the 6 starter images in a single commit. Confirming updates only the remote GitHub snapshot and does not delete notes in Apple Notes.
 
-> **Optional tip (iOS automation):** After your first manual sync works, you can add an iOS Personal Automation triggered **When Notes closes** to run `Memoire-Sync` automatically (`notify_on_noop` defaults to `false` and `silent_network_errors` defaults to `true` so no-op runs exit silently and transient network errors show a non-blocking banner). With `enable_local_precheck` enabled by default, it hashes allowlisted public notes locally and exits immediately with **0 network requests** if only private notes changed—only contacting GitHub and committing when public notes change (Cloudflare Pages Free includes 500 builds/month). Existing `Memoire-Sync` users should re-run `pnpm shortcut:build` once on Mac (or re-import the next release) to pick up the batched converter, `1x1` GIF stripping, `memoire-sync-blobs.json` resume cache, and `409`/`422` auto-retry.
+> **Optional tip (iOS automation):** After your first manual sync works, you can add an iOS Personal Automation triggered **When Notes closes** to run `Memoire-Sync` automatically (`notify_on_noop` defaults to `false` and `silent_network_errors` defaults to `true` so no-op runs exit silently and transient network errors show a non-blocking banner). With `enable_local_precheck` enabled by default, it hashes allowlisted public notes locally and exits immediately with **0 network requests** if only private notes changed—only contacting GitHub and committing when public notes change (Cloudflare Pages Free includes 500 builds/month).
 
 > **Password lock notice:** Single-note password locking is a **lightweight casual/fun gate** for personal blogging (for example, putting a passcode on everyday photos), **not** high-security encryption for sensitive secrets. Keep your repository **Private**, use a proper native `name | value` table, and note that standalone static media/attachment URLs have no server-side access control. See [Note password protection](./docs/configuration.md#note-password-protection).
 
@@ -108,6 +108,7 @@ Run `Memoire-Sync` once. Review the confirmation preview (and drop-protection pr
 - **Photo & grid galleries:** a folder at `/photo/` uses the 2-column card grid automatically (first image as `4:3` cover, plus `N photos` count on image-only notes); any other section folder enables the same grid by adding a folder `index` note with `| layout | grid |`. Inside any note, placing 2+ photos in the same paragraph without text renders an inline 2-column photo grid. See [Grid gallery layout](./docs/configuration.md#collection-layouts-and-grid-gallery).
 - **Rename the root folder:** rename `Memoire` in Apple Notes and update `root_folder` at the top of `Memoire-Sync`.
 - **Site identity and theme:** click your author name in the footer to open `/settings/` (or edit `site.config.json` directly) to update title, author, `site.domain`, `site.lang`, social links, feature toggles, and 5 Montaigne/Memoire color presets with live preview.
+- **Update engine from template:** sync engine files (`src/`, `scripts/`, `shortcuts/`, `static/_*`, and build configs) from upstream while keeping your own `notes-export/**` and `site.config.json`; re-import or rebuild `Memoire-Sync.shortcut` only when `shortcuts/` changes. See [Updating from the template](./docs/cloudflare-pages.md#updating-from-the-template).
 
 ## Commands
 

@@ -126,7 +126,7 @@ Home、Tags、Archive、Search、QR 以及 XML/文本端点都是自动生成的
 `src/lib/server/markdown.js` 仅对符合固定白名单的独立裸 HTTPS URL 渲染嵌入或卡片，不会在构建期或运行期抓取任意外部网页；带自定义链接文字的链接仍保持为普通安全超链接。
 
 - **懒加载 iframe**：YouTube（`youtube-nocookie.com/embed/...`）、Apple Music（`music.apple.com`、`embed.music.apple.com`）、Spotify（`open.spotify.com`）、Apple Podcasts（`podcasts.apple.com`、`embed.podcasts.apple.com`）以及 Apple TV（`tv.apple.com`、`embed.tv.apple.com`）。
-- **服务与地图卡片**：Apple Maps（`maps.apple.com`）、Google Maps（`maps.google.com`、`google.com`、`goo.gl`）、Bilibili（`*.bilibili.com`、`b23.tv`）、小红书（`*.xiaohongshu.com`、`xhslink.com`）、GitHub（`github.com/<owner>/<repo>`）以及 DOI（`doi.org`、`dx.doi.org`）。
+- **服务与地图卡片**：Apple Maps（`maps.apple.com`）、Google Maps（`maps.google.*`、`maps.app.goo.gl` 及 `google.*` / `goo.gl` 的 `/maps` 路径）、Bilibili（`*.bilibili.com`、`b23.tv`）、小红书（`*.xiaohongshu.com`、`xhslink.com`）、GitHub（`github.com/<owner>/<repo>`）以及 DOI（`doi.org`、`dx.doi.org`）。
 
 ## 草稿
 
@@ -153,7 +153,7 @@ Home、Tags、Archive、Search、QR 以及 XML/文本端点都是自动生成的
 
 1. **必须使用私有仓库：** `notes-export/public-notes.json` 会以**明文**保存笔记原始 `body` 与 `markdown`（包括写入笔记 `name | value` 表格中的 `password` 值）并进入 Git 历史，请务必将仓库设为 **Private（私有）**。`Memoire-Sync` 会调用 `GET /repos/{owner}/{repo}` 校验仓库可见性，GitHub Actions（`MEMOIRE_REPO_PRIVATE`）也会在**公开仓库**中拦截含密码/锁定设置的笔记。改用 `locked: yes` 配合 `MOIRE_NOTES_PASSWORD` 可避免在快照里写入统一密码，但私有快照中的笔记正文仍为明文。
 2. **必须使用原生 `name | value` 表格（失败关闭）：** 请将锁定键（`password`、`密码`、`locked`、`锁定`、`private`）放在带 `name | value` 表头行（Markdown 管道表还需分隔行）的原生 2 列表格中，并填写非空密码。缺少表头行、锁定行列数不匹配或密码为空时，同步与构建都会**失败关闭并中止**，而不会以明文渲染。密码单元格会原样保留 `**`、`__`、`` ` ``、`[...](...)` 等特殊 Markdown 字符。
-3. **AES-256-GCM 加密范围：** 构建期 **AES-256-GCM**（PBKDF2 密钥派生）仅加密文章 HTML 正文。锁定笔记会清空 `tags` 与自定义 `properties`，从 `/tags/`、`/archive/`、`/search.json`、RSS 订阅和 `sitemap.xml` 中排除，并在栏目列表标题旁显示 `🔒` 标识与锁定提示；底部元数据与上一篇/下一篇导航在解锁前保持隐藏。**独立静态图片与附件 URL 没有服务端访问控制。**
+3. **AES-256-GCM 加密范围：** 构建期 **AES-256-GCM**（PBKDF2 密钥派生）会连同文章 HTML 正文一起加密 `tags`、`wordCount`、`readingMinutes` 与 `imageCount`。在公开构建产物中，锁定笔记仍清空 `tags` 与自定义 `properties`，从 `/tags/`、`/archive/`、`/search.json`、RSS 订阅和 `sitemap.xml` 中排除，并在栏目列表标题旁显示 `🔒` 标识与锁定提示；解锁前隐藏底部元数据、标签与上一篇/下一篇导航，解锁后会在当前浏览器标签页内存中恢复并缓存。**独立静态图片与附件 URL 没有服务端访问控制。**
 
 在单篇普通笔记中添加原生 `name | value` 配置表并设置 `password` 字段，即可启用密码锁：
 
@@ -165,8 +165,8 @@ Home、Tags、Archive、Search、QR 以及 XML/文本端点都是自动生成的
 
 也接受中文字段名 `密码`。被锁定的笔记将：
 
-- 在构建时将文章 HTML 正文用 **AES-256-GCM**（PBKDF2 密钥派生）加密，文章 HTML 中仅存入密文
-- 显示锁定提示和密码输入框，读者在浏览器端输入正确密码后解密并渲染正文
+- 在构建时将文章 HTML 正文及 `tags`、`wordCount`、`readingMinutes`、`imageCount` 一并用 **AES-256-GCM**（PBKDF2 密钥派生）加密，文章 HTML 中仅存入密文
+- 显示锁定提示和密码输入框，读者在浏览器端输入正确密码后解密并恢复正文、标签与统计信息（当前标签页内缓存）
 - 在栏目列表中保留显示并带 `🔒` 标识（标题与锁定提示摘要），同时清空 `tags` 与自定义 `properties`，不进入 `/tags/`、`/archive/`、`/search.json`、RSS 订阅和 `sitemap.xml`
 - 文章 HTML 中不包含正文原文和密码值（但独立静态图片和附件文件仍可直接通过 URL 访问，无服务端访问控制）
 

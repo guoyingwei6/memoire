@@ -103,11 +103,14 @@ Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
 `static/_headers` also removes `! Access-Control-Allow-Origin` by default under
 `/*`, sets a Content Security Policy (`Content-Security-Policy` allowing `'self'`,
 inline styles/scripts required by SvelteKit/SSR theming, `data:`/`https:` images
-and media, and YouTube/Spotify/Apple Music embed frames), grants
-`Access-Control-Allow-Origin: *` on `/feed.xml`, `/rss.xml`, `/*/feed.xml`, and
-`/*/rss.xml`, and configures `stale-while-revalidate` caching for feeds
-(`900s`), `/search.json` (`300s`), `/sitemap.xml` and `/robots.txt` (`3600s`),
-and `/favicon.svg` / `/icon.svg` (`86400s`).
+and media, and YouTube, Spotify, Apple Music, Apple Podcasts, and Apple TV embed
+frames), grants `Access-Control-Allow-Origin: *` on `/feed.xml`, `/rss.xml`,
+`/*/feed.xml`, and `/*/rss.xml`, and configures `stale-while-revalidate` caching
+for feeds (`900s`), `/search.json` (`300s`), `/sitemap.xml` and `/robots.txt`
+(`3600s`), and `/favicon.svg` / `/icon.svg` (`86400s`). Under
+`/media/attachments/*`, framing is relaxed to `X-Frame-Options: SAMEORIGIN`
+(`object-src 'self'; frame-ancestors 'self'`) so inline PDF attachment previews
+render while external framing remains blocked.
 
 They also apply this cache header to `/_app/immutable/*` (for successful
 responses in the Worker):
@@ -183,21 +186,22 @@ saving still requires Cloudflare Pages (`GITHUB_REPOSITORY`, `GITHUB_TOKEN`, and
 
 Saving requires `GITHUB_REPOSITORY` (trimmed, optional `https://github.com/`
 prefix and `.git` suffix normalized), `GITHUB_TOKEN`, and the admin password
-stored in Cloudflare as `SETTINGS_PASSWORD`. Key derivation uses domain-separated
-WebCrypto PBKDF2-SHA256 (`100_000` iterations, constant-time comparison with
-timing-safe fallback). After a successful sign-in, the Worker creates an
-eight-hour HMAC-signed `HttpOnly`, `Secure`, `SameSite=Strict` cookie
-(`memoire_settings_session`). The configured password is not stored in the
-browser, `site.config.json`, or the static site bundle. Hardening includes a
-`64 KiB` request body limit (`413`), per-isolate `cf-connecting-ip`
-sliding-window login failure rate limiting (10 failures / 10 min -> `429` with
-`Retry-After`, cleared on success), multi-cookie parsing resistant to cookie
-tossing, `POST /api/settings/logout` (`Sign out` button, same-origin checked,
-clearing the cookie), fast JSON `404`/`405` on unknown `/api/settings/*` paths,
-`AbortSignal.timeout(10_000)` on GitHub API calls with one `GET` retry on
-`502`/`503`/`504`, automatic `409 Conflict` SHA re-read & `PUT` retry on
-`site.config.json`, and inline re-login on `401` without discarding unsaved
-draft edits.
+stored in Cloudflare as `SETTINGS_PASSWORD`.
+
+- **Authentication & session:** domain-separated WebCrypto PBKDF2-SHA256
+  (`100_000` iterations, constant-time comparison fallback) signs an eight-hour
+  `HttpOnly`, `Secure`, `SameSite=Strict` cookie (`memoire_settings_session`).
+  The password is never stored in the browser, `site.config.json`, or static
+  assets.
+- **Request hardening:** `64 KiB` body limit (`413`), per-`cf-connecting-ip`
+  sliding-window login failure limit (`10` failures / `10 min` -> `429` with
+  `Retry-After`), multi-cookie parsing, same-origin `POST /api/settings/logout`
+  (`Sign out`), and fast JSON `404`/`405` on unknown `/api/settings/*` paths.
+- **GitHub resilience:** `10s` API timeout with one `GET` retry on
+  `502`/`503`/`504`. On `PUT` `409 Conflict`, the Worker refreshes the file SHA
+  and retries once only if remote `site.config.json` content is unchanged;
+  concurrent remote edits return `409` instead of being overwritten. On `401`,
+  `/settings/` prompts inline re-login without discarding unsaved draft edits.
 
 The web form controls site-level settings:
 
@@ -253,3 +257,25 @@ paths. When using the optional macOS publish script
 and then runs `git pull --rebase origin main` before pushing (including when
 retrying unpushed export commits) so settings commits made from the website do
 not conflict with later snapshot pushes.
+
+## Updating from the template
+
+Repositories created with **Create Private Repository** have independent Git
+history and keep your personal data inside `notes-export/**` and
+`site.config.json`. To pull engine improvements without touching your notes,
+settings, or custom `README`:
+
+```sh
+git clone --depth 1 --branch main https://github.com/guoyingwei6/memoire.git /tmp/memoire-upstream
+for dir in src scripts shortcuts; do rm -rf "./$dir" && cp -a "/tmp/memoire-upstream/$dir" "./$dir"; done
+cp -a /tmp/memoire-upstream/.github/workflows/verify.yml .github/workflows/verify.yml
+for f in static/_worker.js static/_headers static/_routes.json .node-version moire.config.ts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json vite.config.ts; do
+  cp -a "/tmp/memoire-upstream/$f" "./$f"
+done
+pnpm install --frozen-lockfile && pnpm verify
+```
+
+Installed Shortcuts on iPhone/Mac are local signed copies, so re-import the
+latest Release (or run `pnpm shortcut:build` on Mac) only when `shortcuts/`
+changes. Private content repositories do not need to copy template `README`
+updates or maintain engine changelogs.

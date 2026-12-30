@@ -91,7 +91,7 @@ Common properties include `layout`, `sortBy`, `pinned`, `slug`, `aliases`, `pass
 
 ### Non-Image Attachments
 
-- `Memoire-Sync` maintains an expanded known-non-image extension list (`@isKnownFileExt`) so formats like `.md`, `.json`, `.yaml`, `.xml`, `.html`, `.rtf`, `.svg`, source code, and archives never fall through to `getImages(att)` image detection.
+- Common non-image extensions (`@isKnownFileExt`, including `.md`, `.json`, `.yaml`, `.xml`, `.html`, `.rtf`, `.svg`, source code, and archives) bypass `getImages(att)` image detection.
 - Only non-image extensions matching `assetModules` in `src/lib/server/content.ts` (`@isAllowedUploadExt`) are uploaded: `pdf`, `m4a`, `mp3`, `aac`, `wav`, `ogg`, `oga`, `mp4`, `m4v`, `mov`, `webm`, `zip`, `csv`, `txt`, `doc`, `docx`, `xls`, `xlsx`, `ppt`, `pptx`, `key`, `numbers`, `pages`, `bin` (`.svg` is excluded from allowed uploads). Accepted files are uploaded to `notes-export/media/attachments/<32-char-md5>.<ext>`.
 - Non-image extensions outside that upload whitelist (such as `.svg`, `.md`, `.json`, `.rtf`) are rejected before upload and abort the sync with a dialog so Cloudflare Pages builds never fail on unbundled assets.
 - The per-file limit is `15 MB` (`15728640` bytes), applying to both non-image attachments and GIFs. When exceeded, the Shortcut displays a dialog recommending an external link and aborts the sync.
@@ -99,7 +99,7 @@ Common properties include `layout`, `sortBy`, `pinned`, `slug`, `aliases`, `pass
 
 ### Incremental Reuse, Internal Links, and Rename Aliases
 
-- The all-notes precheck loop collects compact `\u241e`/`\u241f`-delimited metadata records without per-note Base64 encoding or quadratic string concatenation (joining once via `joinText` outside the loop; `snapshot-planner.js` also retains compatibility with raw `\u001e`/`\u001f` and legacy pipe+Base64 rows).
+- The all-notes precheck loop collects compact delimited metadata records in a single join pass outside the loop before computing the local MD5 fingerprint.
 - Each run first checks repository visibility via `GET /repos/{owner}/{repo}` (reading `private`) before fetching the branch ref or uploading media blobs, then fetches the full Git tree at `HEAD` (aborting if `truncated === true`) and indexes blob SHAs for `notes-export/media/**`, `public-notes.json`, and `note-routes.json`.
 - `notes-export/public-notes.json` and `notes-export/note-routes.json` are read via `GET /git/blobs/{sha}` to bypass the `1 MB` limit of GitHub's `/contents/` endpoint.
 - Snapshot matching compares `created` / `modified` timestamps at **whole-second granularity** (`Math.floor(Date.parse(iso) / 1000)`) so Mac millisecond timestamps and iOS whole-second timestamps never ping-pong or falsely trip rollback checks. Menu URLs safely `decodeURIComponent` percent-encoded CJK segments (while still rejecting encoded traversal), and custom `slug` values are normalized with NFC.
@@ -185,7 +185,7 @@ On Linux (or anywhere without `/usr/bin/plutil` and `/usr/bin/shortcuts sign`), 
 MEMOIRE_SKIP_LOCAL_CONFIG=1 node shortcuts/build.mjs --verify-only
 ```
 
-> **One-time reinstall note:** Existing users upgrading from earlier `Memoire-Sync` builds must run `pnpm shortcut:build` once on Mac and re-import `shortcuts/dist/Memoire-Sync.shortcut` (or import the updated GitHub Release) to pick up `1x1` GIF pre-stripping, batched conversion, `silent_network_errors`, `memoire-sync-blobs.json`, `public-notes.json` blob uploads, and `409`/`422` auto-retry.
+> **Upgrading `Memoire-Sync`:** Because installed Shortcuts on iPhone/Mac are local signed copies, re-import the latest GitHub Release or re-run `pnpm shortcut:build` on Mac whenever `shortcuts/` updates.
 
 Never share a `.shortcut` file that contains a personal token or local configuration.
 
@@ -271,5 +271,6 @@ The LaunchAgent fallback keeps the following safeguards:
 - **Branch and staging gates**: Requires the current branch to be `main`, refuses unrelated staged files before and after publishing, and stages only `notes-export/` (`public-notes.json`, `media/`, `note-routes.json`).
 - **Draft folder & `.svg` skipping**: `scripts/notes/export-macos-notes.mjs` skips `_`-prefixed child folders (in addition to `_`-prefixed note titles) unless drafts are explicitly included, and excludes `.svg` attachments from exported snapshots.
 - **Candidate staging, swap, and failure cleanup**: Exports first write to candidate files `logs/public-notes.candidate.json` and `logs/note-routes.candidate.json`. If export or health checks fail (`exportDiagnostics.status !== "ok"`, or note/tag/attachment/image counts drop past `MOIRE_NOTES_MAX_DROP_RATIO`, default `0.5`), newly written media and candidate files are cleaned up without modifying the existing snapshot. Once checks pass, `note-routes.json` and `public-notes.json` are swapped via two separate `renameSync` calls (there is no multi-file rollback if the second rename fails), followed by pruning unreferenced media.
-- **Pre-push `remote/main..HEAD` check and offline retry**: When pushing with remote sync enabled (the default), the script runs `git pull --rebase origin main` after committing (or before retrying unpushed commits), then verifies that every file touched by commits in `remote/main..HEAD` lies under `notes-export/`. If an earlier offline run left export-only commits unpushed, the next no-change run automatically rebases, re-checks, and pushes them.
+- **Pre-push `remote/main..HEAD` check and offline retry**: Before exporting and pushing with remote sync enabled (the default), the script runs `git fetch` and `git pull --rebase origin main` (aborting cleanly via `git rebase --abort` on conflict), then verifies that every file touched by commits in `remote/main..HEAD` lies under `notes-export/`. If an earlier offline run left export-only commits unpushed, the next no-change run automatically rebases, re-checks, and pushes them.
+- **SQLite WAL idle precheck & Shortcut parity**: `export-macos-notes.mjs` tracks `NoteStore.sqlite` / `-wal` `mtime` and size in `logs/notes-export-state.json` to skip spawning JXA when Notes is unchanged (bypass with `--force`), floors timestamps to whole seconds, names media by MD5, and reads `ZISPINNED` once via `sqlite3 -readonly -json` to stay aligned with `Memoire-Sync`.
 - **Dedicated diagnostic files**: `exportDiagnostics` is attached to the snapshot object (`notes-export/public-notes.json`), while full export run logs and runtime statistics are written to `logs/notes-export-last.json`. `logs/notes-publish-last.json` records the last changed publish result (health summary, pruned file count, commit hash, and push status); no-op runs exit without updating `logs/notes-publish-last.json`. If a run fails, `launchd` retries at the next interval.

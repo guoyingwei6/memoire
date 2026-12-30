@@ -70,7 +70,7 @@ X-Frame-Options: DENY
 Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
 ```
 
-`static/_headers` 同时在 `/*` 下移除 `! Access-Control-Allow-Origin` 并下发 `Content-Security-Policy`（允许 `'self'`、SvelteKit 与 SSR 主题所需的内联样式/脚本、`data:`/`https:` 图片与媒体以及 YouTube/Spotify/Apple Music 嵌入框架），为 `/feed.xml`、`/rss.xml`、`/*/feed.xml`、`/*/rss.xml` 开启 `Access-Control-Allow-Origin: *`，并为订阅源（`900s`）、`/search.json`（`300s`）、`/sitemap.xml` 与 `/robots.txt`（`3600s`）及 `/favicon.svg` / `/icon.svg`（`86400s`）配置 `stale-while-revalidate` 缓存策略。
+`static/_headers` 同时在 `/*` 下移除 `! Access-Control-Allow-Origin` 并下发 `Content-Security-Policy`（允许 `'self'`、SvelteKit 与 SSR 主题所需的内联样式/脚本、`data:`/`https:` 图片与媒体以及 YouTube、Spotify、Apple Music、Apple Podcasts 与 Apple TV 嵌入框架），为 `/feed.xml`、`/rss.xml`、`/*/feed.xml`、`/*/rss.xml` 开启 `Access-Control-Allow-Origin: *`，并为订阅源（`900s`）、`/search.json`（`300s`）、`/sitemap.xml` 与 `/robots.txt`（`3600s`）及 `/favicon.svg` / `/icon.svg`（`86400s`）配置 `stale-while-revalidate` 缓存策略。`/media/attachments/*` 会将框架策略放宽为 `X-Frame-Options: SAMEORIGIN`（`object-src 'self'; frame-ancestors 'self'`），以保证 PDF 附件内联预览正常显示且仍阻止外部站点嵌入。
 
 同时为 `/_app/immutable/*`（Worker 中仅针对成功响应）添加以下缓存响应头：
 
@@ -98,7 +98,11 @@ SvelteKit 会为这些构建产物使用包含内容哈希的文件名，其中�
 
 当 `/api/settings/session` 返回 HTTP `404`、`405` 或非 JSON 响应（例如不运行 `static/_worker.js` 的 GitHub Pages）时，`/settings/` 会进入只读交互预览模式：访客可实时体验 5 套配色预设、取色器、对比度提示与显示开关，并点击 `Copy site.config.json` 或 `Download site.config.json` 提交至 Git。浏览器直接写回仓库仍依赖 Cloudflare Pages（需配置 `GITHUB_REPOSITORY`、`GITHUB_TOKEN` 与 `SETTINGS_PASSWORD`）。
 
-保存时必须配置 `GITHUB_REPOSITORY`（自动去除首尾空白、可选 `https://github.com/` 前缀与 `.git` 后缀）、`GITHUB_TOKEN` 以及以 `SETTINGS_PASSWORD` 存储在 Cloudflare 中的管理员密码。密钥派生采用域隔离的 WebCrypto PBKDF2-SHA256（`100_000` 次迭代与常量时间比较兜底）。成功登录后，Worker 会创建一个有效期为八小时、经 HMAC 签名并带有 `HttpOnly`、`Secure`、`SameSite=Strict` 属性的 Cookie（`memoire_settings_session`）。配置的密码不会存储在浏览器、`site.config.json` 或静态站点构建产物中。安全加固包括 `64 KiB` 请求体上限（`413`）、按 `cf-connecting-ip` 隔离的登录失败滑动窗口限流（10 分钟 10 次失败返回 `429` 与 `Retry-After`，登录成功清零）、防 Cookie 投毒的多 Cookie 解析、`POST /api/settings/logout` 退出接口（同源校验，前端提供 `Sign out` 按钮）、未知 `/api/settings/*` 快速 JSON `404`/`405`、GitHub 请求 `AbortSignal.timeout(10_000)` 与 `502`/`503`/`504` 自动重试、`site.config.json` 写入 `409 Conflict` 自动重读 SHA 重试，以及保存遇 `401` 时内联重新登录且不丢失未保存草稿。
+保存时必须配置 `GITHUB_REPOSITORY`（自动去除首尾空白、可选 `https://github.com/` 前缀与 `.git` 后缀）、`GITHUB_TOKEN` 以及以 `SETTINGS_PASSWORD` 存储在 Cloudflare 中的管理员密码：
+
+- **鉴权与会话：** 采用域隔离 WebCrypto PBKDF2-SHA256（`100_000` 次迭代与常量时间比较兜底），签发有效期 8 小时的 HMAC 签名 Cookie（`memoire_settings_session`，带 `HttpOnly`、`Secure`、`SameSite=Strict`）。密码不会写入浏览器、`site.config.json` 或静态构建产物。
+- **请求加固：** `64 KiB` 请求体上限（`413`）、按 `cf-connecting-ip` 隔离的登录失败滑动窗口限流（10 分钟 10 次失败返回 `429` 与 `Retry-After`）、防投毒多 Cookie 解析、同源 `POST /api/settings/logout` 退出接口（`Sign out`），以及未知 `/api/settings/*` 快速 JSON `404`/`405`。
+- **GitHub 容错：** 上游请求 `10s` 超时与 `502`/`503`/`504` 单次 `GET` 重试；`PUT` 遇 `409 Conflict` 时仅在远端 `site.config.json` 内容未变动时刷新 SHA 重试一次，若存在并发远端改动则返回 `409` 而不会覆盖对方。保存遇 `401` 时内联重新登录且不丢失未保存草稿。
 
 网页表单可控制站点级设置：
 
@@ -128,3 +132,19 @@ SvelteKit 会为这些构建产物使用包含内容哈希的文件名，其中�
 ### 与 `Memoire-Sync` 的文件边界
 
 Apple Notes 的 `index` 仍然负责导航和内容结构。`Memoire-Sync` 只写入 `notes-export/**`（并删除上一份快照曾引用但当前已孤立的 `notes-export/media/**`），而 `/settings/` 只写入 `site.config.json`，两条链路不存在任何文件重叠。若使用可选的 macOS 发布脚本（`scripts/notes/publish-macos-notes.mjs`），它会在提交 `notes-export/**` 后、推送前运行 `git pull --rebase origin main`（重试未推送提交时亦然），避免网页保存的设置提交与后续快照推送产生冲突。
+
+## 从模板更新已有仓库
+
+通过 **创建私有仓库** 生成的仓库拥有独立 Git 历史，个人数据隔离在 `notes-export/**` 与 `site.config.json` 中。如需拉取上游引擎改进且不触碰你的笔记、配置与自定义 `README`：
+
+```sh
+git clone --depth 1 --branch main https://github.com/guoyingwei6/memoire.git /tmp/memoire-upstream
+for dir in src scripts shortcuts; do rm -rf "./$dir" && cp -a "/tmp/memoire-upstream/$dir" "./$dir"; done
+cp -a /tmp/memoire-upstream/.github/workflows/verify.yml .github/workflows/verify.yml
+for f in static/_worker.js static/_headers static/_routes.json .node-version moire.config.ts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json vite.config.ts; do
+  cp -a "/tmp/memoire-upstream/$f" "./$f"
+done
+pnpm install --frozen-lockfile && pnpm verify
+```
+
+安装在 iPhone/Mac 上的快捷指令为本地签名副本，仅当 `shortcuts/` 有更新时重新导入最新 Release（或在 Mac 上执行一次 `pnpm shortcut:build`）。私有内容仓库无需同步模板 `README` 改动，也无需维护引擎更新日志。

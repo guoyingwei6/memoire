@@ -33,12 +33,12 @@
 
 ## 核心特性
 
-- **独立双端同步：** 在 iPhone 或 Mac 上写作并用 `Memoire-Sync` 直推 GitHub，无需常驻开机的 Mac；支持静默网络错误横幅、批量单次转换、`memoire-sync-blobs.json` 断点续传与 `409`/`422` 自动重试。
+- **独立双端同步：** 在 iPhone 或 Mac 上写作并用 `Memoire-Sync` 直推 GitHub，无需常驻开机的 Mac，支持本地 0 网络秒退预检与离线静默横幅。
 - **根 `index` 白名单：** 由根 `menu | url | type` 原生表格和顶部可编辑 `root_folder` 控制导航与公开栏目，`_` 前缀草稿与文件夹仅留本地。
 - **富文本与媒体：** 支持 Markdown、表格、`::moire-gallery` 网格（`1920px` JPEG、去 EXIF、保留 `<= 15 MB` GIF）、`<= 15 MB` 非 SVG 白名单附件、原生标签与右滑置顶。
 - **原生配置表与轻量密码锁：** 使用原生 `name | value` 表格（不使用 `---` frontmatter），支持在私有仓库上使用构建期 AES-256-GCM 单篇正文锁。
-- **在线 `/settings/` 工作台：** 点击页脚作者名即可隐蔽进入，支持 `site.lang`、5 套蒙田 / Memoire 配色预设、双控件取色器、实时预览、退出登录（`Sign out`）与正向语义开关，直接保存至 `site.config.json`。
-- **静态极速分发：** 预渲染静态 HTML、内容寻址缓存 WebP（最高 `1920w`）、按需加载 `/search.json`（`/search/` 标 `noindex`）、带 CORS 的 RSS、百分号编码中文 Sitemap、CSP / 安全响应头、SWR 缓存与 404。
+- **在线 `/settings/` 工作台：** 点击页脚作者名即可隐蔽进入，支持 `site.lang`、5 套蒙田 / Memoire 配色预设、双控件取色器、实时预览与正向语义开关，直接保存至 `site.config.json`。
+- **静态极速分发：** 预渲染静态 HTML、内容寻址缓存 WebP（最高 `1920w`）、按需加载 `/search.json`、RSS、百分号编码中文 Sitemap 与 404。
 
 ## 快速开始
 
@@ -98,7 +98,7 @@ Root directory: repository root
 
 手动运行一次 `Memoire-Sync`。首次同步覆盖示例站点时，核对预览与内容骤降保护提示并确认，即可在单次提交中替换示例笔记并自动清理全部 6 张示例图片。确认操作仅更新远端 GitHub 快照，不会删除 Apple Notes 中的笔记。
 
-> **可选提示（iOS 自动化）：** 首次手动同步成功后，可按需设置 iOS 个人自动化「当备忘录关闭时」自动运行 `Memoire-Sync`（`notify_on_noop` 默认 `false`、`silent_network_errors` 默认 `true`，无变化静默退出，瞬态网络故障以非阻塞横幅提示）。默认开启 `enable_local_precheck`，会在本机对白名单公开笔记计算指纹；仅修改私密笔记时 **0 网络请求直接秒退**，仅在公开笔记有变动时才请求 GitHub 并提交（Cloudflare Pages Free 每月含 500 次构建额度）。已有 `Memoire-Sync` 用户升级时需在 Mac 上执行一次 `pnpm shortcut:build` 并重新导入（或导入后续 Release 包），以启用批量转换、`1x1` GIF 预剥离、`memoire-sync-blobs.json` 断点续传与 `409`/`422` 自动重试。
+> **可选提示（iOS 自动化）：** 首次手动同步成功后，可按需设置 iOS 个人自动化「当备忘录关闭时」自动运行 `Memoire-Sync`（`notify_on_noop` 默认 `false`、`silent_network_errors` 默认 `true`，无变化静默退出，瞬态网络故障以非阻塞横幅提示）。默认开启 `enable_local_precheck`，会在本机对白名单公开笔记计算指纹；仅修改私密笔记时 **0 网络请求直接秒退**，仅在公开笔记有变动时才请求 GitHub 并提交（Cloudflare Pages Free 每月含 500 次构建额度）。
 
 > **密码锁提示：** 单篇笔记密码锁只是面向个人博客的**轻量趣味/防误看开关**（例如给日常照片加个口令），**不是**用于保护高敏感机密的高强度加密。请保持仓库为 **Private（私有）**、使用规范的原生 `name | value` 表格，并注意独立静态图片/附件 URL 无服务端访问控制。详情见 [单篇笔记密码锁](./docs/configuration.zh-CN.md#单篇笔记密码锁)。
 
@@ -108,6 +108,7 @@ Root directory: repository root
 - **相册与网格画廊：** 路径为 `/photo/` 的栏目默认自动启用双列卡片网格（自动提取首图作 `4:3` 封面，纯图片笔记显示 `N photos` 张数）；其他任意栏目只需在文件夹内新增 `index` 笔记并写入原生表格 `| layout | grid |` 即可开启（单篇笔记内同一段落连续放 2 张及以上图片也会自动并排成双列画廊）。详见 [栏目布局与网格画廊](./docs/configuration.zh-CN.md#栏目布局与网格画廊)。
 - **修改根文件夹名：** 在 Apple Notes 中重命名 `Memoire`，再更新 `Memoire-Sync` 顶部的 `root_folder`。
 - **站点信息与配色：** 点击页脚作者名进入 `/settings/`（或直接编辑 `site.config.json`）修改标题、作者、`site.domain`、`site.lang`、社交链接、功能开关与 5 套蒙田 / Memoire 配色预设并实时预览。
+- **同步模板引擎更新：** 仅从上游覆盖引擎文件（`src/`、`scripts/`、`shortcuts/`、`static/_*` 与构建配置），保留你自己的 `notes-export/**` 和 `site.config.json`；仅当 `shortcuts/` 有改动时重新导入或重签一次 `Memoire-Sync.shortcut`。详见 [从模板更新已有仓库](./docs/cloudflare-pages.zh-CN.md#从模板更新已有仓库)。
 
 ## 常用命令
 

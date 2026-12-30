@@ -248,9 +248,10 @@ ordinary safe hyperlinks.
   `embed.podcasts.apple.com`), and Apple TV (`tv.apple.com`,
   `embed.tv.apple.com`).
 - **Service and map cards**: Apple Maps (`maps.apple.com`), Google Maps
-  (`maps.google.com`, `google.com`, `goo.gl`), Bilibili (`*.bilibili.com`,
-  `b23.tv`), Xiaohongshu (`*.xiaohongshu.com`, `xhslink.com`), GitHub
-  (`github.com/<owner>/<repo>`), and DOI (`doi.org`, `dx.doi.org`).
+  (`maps.google.*`, `maps.app.goo.gl`, and `/maps` paths on `google.*` or
+  `goo.gl`), Bilibili (`*.bilibili.com`, `b23.tv`), Xiaohongshu
+  (`*.xiaohongshu.com`, `xhslink.com`), GitHub (`github.com/<owner>/<repo>`),
+  and DOI (`doi.org`, `dx.doi.org`).
 
 ## Drafts
 
@@ -311,12 +312,15 @@ bindings itself.
    or build rather than rendering plaintext. Password cell values preserve
    special Markdown characters (`**`, `__`, `` ` ``, `[...](...)`) verbatim.
 3. **Encryption scope:** Build-time **AES-256-GCM** (with PBKDF2 key
-   derivation) encrypts only the article HTML body. Locked notes clear `tags`
-   and custom `properties`, are excluded from `/tags/`, `/archive/`,
-   `/search.json`, RSS feeds, and `sitemap.xml`, and display a `🔒` indicator
-   alongside the title and lock notice in section listings. Bottom metadata and
-   previous/next navigation stay hidden until unlocked. **Standalone static
-   image and attachment URLs have no server-side access control.**
+   derivation) encrypts an envelope containing the article HTML body plus its
+   `tags`, `wordCount`, `readingMinutes`, and `imageCount`. In public build
+   outputs, locked notes clear `tags` and custom `properties`, are excluded from
+   `/tags/`, `/archive/`, `/search.json`, RSS feeds, and `sitemap.xml`, and
+   display a `🔒` indicator alongside the title and lock notice in section
+   listings. Bottom metadata, tags, and previous/next navigation stay hidden
+   until unlocked (once unlocked, metadata and body are cached in memory for the
+   current browser tab). **Standalone static image and attachment URLs have no
+   server-side access control.**
 
 Add a native `name | value` configuration table to an ordinary note with a
 `password` field to lock that note:
@@ -329,10 +333,12 @@ Add a native `name | value` configuration table to an ordinary note with a
 
 Chinese field name `密码` is also accepted. A locked note will:
 
-- encrypt its rendered article HTML body at build time with **AES-256-GCM**
-  (PBKDF2 key derivation) and store only ciphertext in the article HTML
-- show a lock prompt; readers decrypt and render the body in the browser after
-  entering the correct password
+- encrypt its rendered article HTML body along with `tags`, `wordCount`,
+  `readingMinutes`, and `imageCount` at build time with **AES-256-GCM** (PBKDF2
+  key derivation) and store only ciphertext in the article HTML
+- show a lock prompt; readers decrypt and restore the body, tags, and metadata
+  in the browser after entering the correct password (cached in memory for the
+  current tab)
 - stay visible in section listings with a `🔒` indicator (title plus the lock
   notice as summary), with `tags` and custom `properties` cleared and excluded
   from `/tags/`, `/archive/`, `/search.json`, RSS feeds, and `sitemap.xml`
