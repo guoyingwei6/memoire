@@ -187,11 +187,12 @@ Never share a `.shortcut` file that contains a personal token or local configura
 | `bot_name` / `bot_email` | Git commit author identity (default `github-actions[bot]`) |
 | `root_folder` | Apple Notes public parent folder name (default `Memoire`, zero folder UUIDs bound). Local builds preserve any custom value from `Memoire-Sync` in `Shortcuts.sqlite` and honor `MEMOIRE_ROOT_FOLDER`; blank template mode (`MEMOIRE_SKIP_LOCAL_CONFIG=1`) keeps the `Memoire` default. Patched post-compile as literal `WFTextActionText`, so renaming the parent folder only requires editing this field without rebuilding |
 | `notify_on_noop` | Default `false` (exits silently when there are no changes) |
+| `enable_local_precheck` | Default `true` (caches the MD5 fingerprint of `root_folder/index` and allowlisted non-draft notes in `iCloud Drive/Shortcuts/memoire-sync-cache.txt` so closing Notes without changing public notes exits with 0 network requests; pass `"force"` as Shortcut input to bypass and reconcile with GitHub) |
 
 ### iPhone Automation Setup (Optional)
 
 1. Import `Memoire-Sync.shortcut` into the Shortcuts app on iPhone and run it once manually to confirm permissions and the first commit.
-2. Optionally, in **Automation**, create a personal automation with trigger **App -> Notes -> Is Closed**, set it to **Run Immediately**, and choose `Memoire-Sync` as the action. It runs lightweight GitHub API checks when closing Notes and only commits when changes are detected (Cloudflare Pages Free includes 500 builds/month).
+2. Optionally, in **Automation**, create a personal automation with trigger **App -> Notes -> Is Closed**, set it to **Run Immediately**, and choose `Memoire-Sync` as the action. With `enable_local_precheck = true`, closing Notes after editing only private notes exits immediately with **0 network requests**; it only contacts GitHub and commits when public notes change (Cloudflare Pages Free includes 500 builds/month).
 3. Keep `notify_on_noop = false` so browsing Notes without making changes does not interrupt you with pop-ups.
 
 ## Optional Fallback: macOS LaunchAgent

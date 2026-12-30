@@ -98,7 +98,7 @@ Root directory: repository root
 
 手动运行一次 `Memoire-Sync`。首次同步覆盖示例站点时，核对预览与内容骤降保护提示并确认，即可在单次提交中替换示例笔记并自动清理全部 6 张示例图片。确认操作仅更新远端 GitHub 快照，不会删除 Apple Notes 中的笔记。
 
-> **可选提示（iOS 自动化）：** 首次手动同步成功后，可按需设置 iOS 个人自动化「当备忘录关闭时」自动运行 `Memoire-Sync`（`notify_on_noop` 默认 `false`，无变化时静默退出）。该自动化在关闭备忘录时会发起轻量 GitHub API 检查，仅在有变动时提交；Cloudflare Pages Free 每月含 500 次构建额度。
+> **可选提示（iOS 自动化）：** 首次手动同步成功后，可按需设置 iOS 个人自动化「当备忘录关闭时」自动运行 `Memoire-Sync`（`notify_on_noop` 默认 `false`，无变化时静默退出）。默认开启 `enable_local_precheck`，会在本机对白名单公开笔记计算指纹；仅修改私密笔记时 **0 网络请求直接秒退**，仅在公开笔记有变动时才请求 GitHub 并提交（Cloudflare Pages Free 每月含 500 次构建额度）。
 
 > **密码锁提示：** 单篇笔记密码锁只是面向个人博客的**轻量趣味/防误看开关**（例如给日常照片加个口令），**不是**用于保护高敏感机密的高强度加密。请保持仓库为 **Private（私有）**、使用规范的原生 `name | value` 表格，并注意独立静态图片/附件 URL 无服务端访问控制。详情见 [单篇笔记密码锁](./docs/configuration.zh-CN.md#单篇笔记密码锁)。
 

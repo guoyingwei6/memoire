@@ -187,11 +187,12 @@ MEMOIRE_SKIP_LOCAL_CONFIG=1 MEMOIRE_SIGN_MODE=anyone node shortcuts/build.mjs
 | `bot_name` / `bot_email` | Git 提交作者信息（默认 `github-actions[bot]`） |
 | `root_folder` | Apple Notes 公开父文件夹名（默认 `Memoire`，零文件夹 UUID 绑定）。本地构建自动保留 `Shortcuts.sqlite` 中 `Memoire-Sync` 的自定义值，并支持 `MEMOIRE_ROOT_FOLDER` 覆盖；空白模板模式（`MEMOIRE_SKIP_LOCAL_CONFIG=1`）保留 `Memoire` 默认值。编译后按纯字面量文本写入，父文件夹改名只需改此处，无需重建 |
 | `notify_on_noop` | 默认 `false`（无变化静默退出） |
+| `enable_local_precheck` | 默认 `true`（将 `root_folder/index` 与白名单非草稿笔记的 MD5 指纹缓存到 `iCloud Drive/Shortcuts/memoire-sync-cache.txt`，仅改动私密笔记时 0 网络请求秒退；传入文本 `"force"` 可跳过预筛强制与远端对账） |
 
 ### iPhone 自动化建议（可选）
 
 1. 将 `Memoire-Sync.shortcut` 导入 iPhone 的快捷指令 App，先手动运行一次确认权限与首个提交正常。
-2. 按需在「自动化」中新建个人自动化，触发条件选择 **「App」->「备忘录」->「已关闭」**，设为「立即运行」，动作选择运行 `Memoire-Sync`。它会在关闭备忘录时发起轻量 GitHub API 检查，仅在有变动时提交（Cloudflare Pages Free 每月含 500 次构建额度）。
+2. 按需在「自动化」中新建个人自动化，触发条件选择 **「App」->「备忘录」->「已关闭」**，设为「立即运行」，动作选择运行 `Memoire-Sync`。默认开启 `enable_local_precheck = true`，仅修改私密笔记时 **0 网络请求直接秒退**；仅在公开笔记有变动时才请求 GitHub 并提交（Cloudflare Pages Free 每月含 500 次构建额度）。
 3. 保持 `notify_on_noop = false`，这样浏览备忘录但未做改动时不会弹窗打扰。
 
 ## 可选回退：macOS LaunchAgent
