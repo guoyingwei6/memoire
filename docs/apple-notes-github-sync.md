@@ -153,7 +153,7 @@ If `GET /git/ref/heads/<branch>` returns `Not Found` when running the Shortcut, 
 
 ### Install from GitHub Releases (Recommended)
 
-Most users do not need Cherri installed locally. Download the blank, publicly signed Shortcut (latest release, including `v0.1.1` hardening) directly on iPhone or Mac from GitHub Releases:
+Most users do not need Cherri installed locally. Download the blank, publicly signed Shortcut (latest release) directly on iPhone or Mac from GitHub Releases:
 
 - [`Memoire-Sync.shortcut`](https://github.com/guoyingwei6/memoire/releases/latest/download/Memoire-Sync.shortcut)
 
@@ -167,10 +167,11 @@ To compile and sign `shortcuts/memoire-sync.cherri` locally on macOS with Cherri
 pnpm shortcut:build
 ```
 
-This runs `node shortcuts/build.mjs` and writes the output to `shortcuts/dist/Memoire-Sync.shortcut`:
+This runs `node shortcuts/build.mjs` and writes the output to `shortcuts/dist/<name>.shortcut` (`Memoire-Sync.shortcut` by default, or matched `configSource` / `MEMOIRE_SHORTCUT_NAME`):
 
 - Local signing runs `/usr/bin/shortcuts sign --mode people-who-know-me` (override with `MEMOIRE_SIGN_MODE`; `anyone` is permitted only when `MEMOIRE_SKIP_LOCAL_CONFIG=1`), with output permissions set to `0600` (`AEA1` header).
-- Local builds never read `NoteStore.sqlite` and bind zero parent/child folder UUIDs. `shortcuts/build.mjs` reads local `Shortcuts.sqlite` **only** for `Memoire-Sync` (with no fallback to legacy shortcuts) to preserve existing top-level values; `MEMOIRE_*` environment variables override them (`MEMOIRE_GITHUB_TOKEN`, `MEMOIRE_GITHUB_OWNER`, `MEMOIRE_GITHUB_REPO`, `MEMOIRE_GITHUB_BRANCH`, `MEMOIRE_API_PROXY`, `MEMOIRE_BOT_NAME`, `MEMOIRE_BOT_EMAIL`, `MEMOIRE_ROOT_FOLDER`). `root_folder` defaults to `Memoire`.
+- Local builds never read `NoteStore.sqlite` and bind zero parent/child folder UUIDs. `shortcuts/build.mjs` reads local `Shortcuts.sqlite` in order (`Memoire-Sync` → `Moire-Blog-Sync`) to preserve existing top-level values, aligns the output filename and `#define name` with the matched shortcut (override with `MEMOIRE_SHORTCUT_NAME`), and honors `MEMOIRE_*` environment variables (`MEMOIRE_GITHUB_TOKEN`, `MEMOIRE_GITHUB_OWNER`, `MEMOIRE_GITHUB_REPO`, `MEMOIRE_GITHUB_BRANCH`, `MEMOIRE_API_PROXY`, `MEMOIRE_BOT_NAME`, `MEMOIRE_BOT_EMAIL`, `MEMOIRE_ROOT_FOLDER`). When `MEMOIRE_SKIP_LOCAL_CONFIG=1`, it skips `Shortcuts.sqlite` completely and emits a blank `shortcuts/dist/Memoire-Sync.shortcut`. `root_folder` defaults to `Memoire`.
+- After compilation, `shortcuts/build.mjs` assigns **deterministic MD5-derived UUID v4 values** to every action that produces output or triggers privacy prompts (including `documentpicker.save` and `notification`), remaps `GroupingIdentifier` and `OutputUUID` references (rejecting raw duplicate UUIDs), pins `minClientVersion >= 2025`, and consolidates cache writes so iOS/macOS **Always Allow** permissions persist across runs and future rebuilds.
 - The `root_folder` value is patched directly into the compiled action's `WFTextActionText` parameter as literal text after Cherri compilation—never interpolated into Cherri source before compiling—so special characters cannot break compilation or trigger variable interpolation.
 - `shortcuts/dist/` is listed in `.gitignore` so signed packages containing local credentials or configuration are not committed.
 - To produce a blank template without reading `Shortcuts.sqlite` or `MEMOIRE_*` config environment variables, run the command below (it retains the default literal placeholders from `shortcuts/memoire-sync.cherri`: empty `github_token` and `github_owner`, and defaults `github_repo="memoire"`, `github_branch="main"`, `api_proxy`, `bot_name`, `bot_email`, `root_folder="Memoire"`):
@@ -185,7 +186,7 @@ On Linux (or anywhere without `/usr/bin/plutil` and `/usr/bin/shortcuts sign`), 
 MEMOIRE_SKIP_LOCAL_CONFIG=1 node shortcuts/build.mjs --verify-only
 ```
 
-> **Upgrading `Memoire-Sync`:** Because installed Shortcuts on iPhone/Mac are local signed copies, re-import the latest GitHub Release or re-run `pnpm shortcut:build` on Mac whenever `shortcuts/` updates.
+> **Upgrading `Memoire-Sync`:** Because installed Shortcuts on iPhone/Mac are local signed copies, re-import the latest GitHub Release or re-run `pnpm shortcut:build` on Mac whenever `shortcuts/` updates. Choose **Replace** (not *Keep Both*) when importing so existing action-level **Always Allow** permissions and your **When Notes closes** personal automation binding stay intact.
 
 Never share a `.shortcut` file that contains a personal token or local configuration.
 

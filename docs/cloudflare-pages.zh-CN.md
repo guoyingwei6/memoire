@@ -147,4 +147,4 @@ done
 pnpm install --frozen-lockfile && pnpm verify
 ```
 
-安装在 iPhone/Mac 上的快捷指令为本地签名副本，仅当 `shortcuts/` 有更新时重新导入最新 Release（或在 Mac 上执行一次 `pnpm shortcut:build`）。私有内容仓库无需同步模板 `README` 改动，也无需维护引擎更新日志。
+安装在 iPhone/Mac 上的快捷指令为本地签名副本，仅当 `shortcuts/` 有更新时重新导入最新 Release（或在 Mac 上执行一次 `pnpm shortcut:build`），导入时选择 **「替换」**（勿选「保留两者」）以保留既有「始终允许」授权与自动化绑定。私有内容仓库无需同步模板 `README` 改动，也无需维护引擎更新日志。

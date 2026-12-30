@@ -277,5 +277,6 @@ pnpm install --frozen-lockfile && pnpm verify
 
 Installed Shortcuts on iPhone/Mac are local signed copies, so re-import the
 latest Release (or run `pnpm shortcut:build` on Mac) only when `shortcuts/`
-changes. Private content repositories do not need to copy template `README`
-updates or maintain engine changelogs.
+changes, and choose **Replace** (not *Keep Both*) so existing **Always Allow**
+permissions and automations stay intact. Private content repositories do not
+need to copy template `README` updates or maintain engine changelogs.

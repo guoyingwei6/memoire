@@ -153,7 +153,7 @@ Memoire
 
 ### 从 GitHub Releases 安装（推荐）
 
-绝大多数用户无需在本地安装 Cherri。直接从 GitHub Releases 在 iPhone 或 Mac 上下载公开签名的空白快捷指令（最新发布含 `v0.1.1` 加固更新）：
+绝大多数用户无需在本地安装 Cherri。直接从 GitHub Releases 在 iPhone 或 Mac 上下载公开签名的空白快捷指令（最新版本）：
 
 - [`Memoire-Sync.shortcut`](https://github.com/guoyingwei6/memoire/releases/latest/download/Memoire-Sync.shortcut)
 
@@ -167,10 +167,11 @@ Release 包使用 `MEMOIRE_SKIP_LOCAL_CONFIG=1 MEMOIRE_SIGN_MODE=anyone node sho
 pnpm shortcut:build
 ```
 
-该命令调用 `node shortcuts/build.mjs`，产物输出至 `shortcuts/dist/Memoire-Sync.shortcut`：
+该命令调用 `node shortcuts/build.mjs`，产物输出至 `shortcuts/dist/<名称>.shortcut`（默认为 `Memoire-Sync.shortcut`，本地迁移时自动对齐匹配到的快捷指令名或 `MEMOIRE_SHORTCUT_NAME`）：
 
 - 本地签名使用 `/usr/bin/shortcuts sign --mode people-who-know-me`（可通过 `MEMOIRE_SIGN_MODE` 调整；仅当 `MEMOIRE_SKIP_LOCAL_CONFIG=1` 时允许 `anyone`），输出文件权限设为 `0600`（`AEA1` 头）。
-- 本地构建不读取 `NoteStore.sqlite`，也不绑定任何父/子文件夹 UUID。`shortcuts/build.mjs` **仅**读取本机 `Shortcuts.sqlite` 中的 `Memoire-Sync`（不回退读取任何旧版快捷指令）以保留已有顶部配置；可通过 `MEMOIRE_*` 环境变量覆盖（`MEMOIRE_GITHUB_TOKEN`、`MEMOIRE_GITHUB_OWNER`、`MEMOIRE_GITHUB_REPO`、`MEMOIRE_GITHUB_BRANCH`、`MEMOIRE_API_PROXY`、`MEMOIRE_BOT_NAME`、`MEMOIRE_BOT_EMAIL`、`MEMOIRE_ROOT_FOLDER`）。`root_folder` 默认填入 `Memoire`。
+- 本地构建不读取 `NoteStore.sqlite`，也不绑定任何父/子文件夹 UUID。`shortcuts/build.mjs` 按顺序读取本机 `Shortcuts.sqlite`（`Memoire-Sync` → `Moire-Blog-Sync`）以保留已有顶部配置，并将输出文件名与 `#define name` 自动对齐匹配源（可通过 `MEMOIRE_SHORTCUT_NAME` 覆盖）；可通过 `MEMOIRE_*` 环境变量覆盖（`MEMOIRE_GITHUB_TOKEN`、`MEMOIRE_GITHUB_OWNER`、`MEMOIRE_GITHUB_REPO`、`MEMOIRE_GITHUB_BRANCH`、`MEMOIRE_API_PROXY`、`MEMOIRE_BOT_NAME`、`MEMOIRE_BOT_EMAIL`、`MEMOIRE_ROOT_FOLDER`）。设置 `MEMOIRE_SKIP_LOCAL_CONFIG=1` 时完全跳过读取 `Shortcuts.sqlite` 并固定输出空白 `shortcuts/dist/Memoire-Sync.shortcut`。`root_folder` 默认填入 `Memoire`。
+- 编译后，`shortcuts/build.mjs` 会为所有产出输出与涉及隐私授权的动作（含 `documentpicker.save` 与 `notification`）分配**确定性 MD5 派生 UUID v4**，同步重映射 `GroupingIdentifier` 与 `OutputUUID` 引用（拒绝原始重复 UUID），固定 `minClientVersion >= 2025`，并收敛缓存落盘分支，使 iOS/macOS 的 **「始终允许」** 授权跨运行与跨重编升级持续生效。
 - 用户填写的 `root_folder` 在 Cherri 编译完成后直接以纯字面量文本写入 `WFTextActionText` 动作参数，不会在编译前插入源码，避免其中的特殊字符干扰编译或触发变量插值。
 - `shortcuts/dist/` 已加入 `.gitignore`，避免含本地凭据与配置的签名包被提交到仓库。
 - 若仅需生成不读取 `Shortcuts.sqlite` 与 `MEMOIRE_*` 配置环境变量的空白模板，运行以下命令（保留 `shortcuts/memoire-sync.cherri` 中的默认占位值：`github_token` 与 `github_owner` 留空，保留 `github_repo="memoire"`、`github_branch="main"`、`api_proxy`、`bot_name`、`bot_email`、`root_folder="Memoire"`）：
@@ -185,7 +186,7 @@ MEMOIRE_SKIP_LOCAL_CONFIG=1 MEMOIRE_SIGN_MODE=anyone node shortcuts/build.mjs
 MEMOIRE_SKIP_LOCAL_CONFIG=1 node shortcuts/build.mjs --verify-only
 ```
 
-> **更新 `Memoire-Sync`：** 安装在 iPhone/Mac 上的快捷指令为本地签名副本，每当仓库 `shortcuts/` 更新时，请重新导入最新 GitHub Release 或在 Mac 上重跑一次 `pnpm shortcut:build`。
+> **更新 `Memoire-Sync`：** 安装在 iPhone/Mac 上的快捷指令为本地签名副本，每当仓库 `shortcuts/` 更新时，请重新导入最新 GitHub Release 或在 Mac 上重跑一次 `pnpm shortcut:build`。重新导入时请选择 **「替换」**（不要选「保留两者」），以保留已授予的动作级「始终允许」权限与「当备忘录关闭时」个人自动化绑定。
 
 切勿对外分享包含个人 Token 或本地配置的 `.shortcut` 文件。
 
