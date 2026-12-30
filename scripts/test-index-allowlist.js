@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  extractAllowedSectionSlugs,
   normalizeFolderKey,
   publicationAllowlist,
   publicationTarget
@@ -87,6 +88,45 @@ assert.deepEqual(
     { folderName: 'Blog', targetDir: 'blog' },
     { folderName: 'About', targetDir: 'about' }
   ]
+);
+
+const sections = new Map([
+  ['笔记', normalizeFolderKey('笔记')],
+  ['Blog', normalizeFolderKey('Blog')],
+  ['Private', normalizeFolderKey('Private')]
+]);
+
+const htmlCjk = extractAllowedSectionSlugs(
+  '<table><tr><th>menu</th><th>url</th></tr><tr><td>笔记</td><td><a href="/%E7%AC%94%E8%AE%B0/">/%E7%AC%94%E8%AE%B0/</a></td></tr><tr><td>Tags</td><td>/tags/</td></tr></table>',
+  sections
+);
+assert.equal(htmlCjk.hasMenuTable, true);
+assert.deepEqual([...htmlCjk.allowed], ['笔记']);
+
+const mdPipe = extractAllowedSectionSlugs('', sections, {
+  markdown: [
+    '```md',
+    '| menu | link |',
+    '| --- | --- |',
+    '| Private | /private/ |',
+    '```',
+    '',
+    '| menu | link |',
+    '| --- | --- |',
+    '| 笔记 | [笔记](/%E7%AC%94%E8%AE%B0/) |',
+    '| Blog | /blog/ |',
+    '| Archive | /archive/ |'
+  ].join('\n')
+});
+assert.equal(mdPipe.hasMenuTable, true);
+assert.deepEqual([...mdPipe.allowed].sort(), ['blog', '笔记']);
+
+assert.throws(
+  () => extractAllowedSectionSlugs(
+    '<table><tr><th>menu</th><th>url</th></tr><tr><td>Blog</td><td>/blog/</td></tr></table><table><tr><th>menu</th><th>link</th></tr><tr><td>笔记</td><td>/%E7%AC%94%E8%AE%B0/</td></tr></table>',
+    sections
+  ),
+  /Expected exactly one menu table/
 );
 
 console.log('Root-index publication allow-list tests passed.');

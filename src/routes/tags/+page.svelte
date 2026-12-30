@@ -23,7 +23,7 @@
 {#if data.groups.length}
   <ul class="tag-index">
     {#each data.groups as group}
-      <li><a href={href(`/tags/${encodeURIComponent(group.slug)}/`)}><span>#{group.tag}</span><span>{group.entries.length}</span></a></li>
+      <li><a href={href(`/tags/${encodeURIComponent(group.slug)}/`)}><span>#{group.tag}</span><span>{group.count}</span></a></li>
     {/each}
   </ul>
 {:else}

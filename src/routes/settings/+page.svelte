@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { beforeNavigate } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
 
@@ -15,6 +16,37 @@
     note: string;
     colors: PaletteColors;
   };
+
+  type SettingsDraft = {
+    site: {
+      title: string;
+      author: string;
+      description: string;
+      domain: string;
+      logoEmoji: string;
+      lang: string;
+      rtl: boolean;
+    };
+    social: {
+      twitter: string;
+      instagram: string;
+      github: string;
+      youtube: string;
+      mastodon: string;
+      email: string;
+    };
+    features: {
+      qrCode: boolean;
+      tags: boolean;
+      archive: boolean;
+      folderName: boolean;
+      previousNext: boolean;
+      footer: boolean;
+      metadata: boolean;
+    };
+  };
+
+  const REQUEST_TIMEOUT_MS = 15_000;
 
   const DEFAULT_PALETTE: PaletteColors = {
     background: '#fffef2',
@@ -111,32 +143,121 @@
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
 
+  const formatRequestError = (error: unknown, fallback: string) => {
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      return 'Request timed out. Please try again.';
+    }
+    return error instanceof Error ? error.message : fallback;
+  };
+
   let { data } = $props();
 
   const settings = $derived(data.inspection.defaults);
   const base = resolve('').slice(0, -1);
   const saveEndpoint = `${base}/api/settings`;
   const loginEndpoint = `${base}/api/settings/login`;
+  const logoutEndpoint = `${base}/api/settings/logout`;
   const sessionEndpoint = `${base}/api/settings/session`;
 
+  let formElement = $state<HTMLFormElement | null>(null);
   let authState = $state<'checking' | 'login' | 'authenticated' | 'preview'>('checking');
   const canInteract = $derived(authState === 'authenticated' || authState === 'preview');
   const isPreviewOnly = $derived(authState === 'preview');
+  let reauthRequired = $state(false);
+  let saveUnavailable = $state(false);
+  let previewNotice = $state('');
   let loginStatus = $state<'idle' | 'checking' | 'submitting' | 'error'>('idle');
   let loginMessage = $state('');
+  let loggingIn = $state(false);
+  let signingOut = $state(false);
+  let saving = $state(false);
   let status = $state<'idle' | 'saving' | 'success' | 'error'>('idle');
   let message = $state('');
-  let formDirty = $state(false);
-  let editVersion = 0;
-  const markDirty = () => {
-    editVersion += 1;
-    formDirty = true;
-  };
+
+  let draftInitialized = false;
+  let initialSnapshot = $state('');
+
+  let draft = $state<SettingsDraft>({
+    site: {
+      title: '',
+      author: '',
+      description: '',
+      domain: '',
+      logoEmoji: '',
+      lang: 'en',
+      rtl: false
+    },
+    social: {
+      twitter: '',
+      instagram: '',
+      github: '',
+      youtube: '',
+      mastodon: '',
+      email: ''
+    },
+    features: {
+      qrCode: false,
+      tags: true,
+      archive: true,
+      folderName: false,
+      previousNext: true,
+      footer: true,
+      metadata: false
+    }
+  });
 
   let bgColor = $state(DEFAULT_PALETTE.background);
   let textColor = $state(DEFAULT_PALETTE.text);
   let secondaryColor = $state(DEFAULT_PALETTE.secondary);
   let linkColor = $state(DEFAULT_PALETTE.link);
+
+  const snapshotDraft = () => JSON.stringify({
+    site: draft.site,
+    social: draft.social,
+    colors: {
+      background: bgColor,
+      text: textColor,
+      secondary: secondaryColor,
+      link: linkColor
+    },
+    features: draft.features
+  });
+
+  const isDirty = $derived(initialSnapshot !== '' && snapshotDraft() !== initialSnapshot);
+
+  const initDraftOnce = () => {
+    if (draftInitialized) return;
+    draftInitialized = true;
+    draft.site.title = settings.site.title;
+    draft.site.author = settings.site.author;
+    draft.site.description = settings.site.description;
+    draft.site.domain = settings.site.domain;
+    draft.site.logoEmoji = settings.site.logoEmoji;
+    draft.site.lang = settings.site.lang || 'en';
+    draft.site.rtl = settings.site.rtl;
+
+    draft.social.twitter = settings.social.twitter.replace(/^https:\/\/twitter\.com\//i, '');
+    draft.social.instagram = settings.social.instagram.replace(/^https:\/\/instagram\.com\//i, '');
+    draft.social.github = settings.social.github.replace(/^https:\/\/github\.com\//i, '');
+    draft.social.youtube = settings.social.youtube;
+    draft.social.mastodon = settings.social.mastodon;
+    draft.social.email = settings.social.email;
+
+    draft.features.qrCode = settings.features.qrCode;
+    draft.features.tags = settings.features.tags;
+    draft.features.archive = settings.features.archive;
+    draft.features.folderName = settings.features.folderName;
+    draft.features.previousNext = settings.features.previousNext;
+    draft.features.footer = settings.features.footer;
+    draft.features.metadata = settings.features.metadata;
+
+    bgColor = settings.colors.background;
+    textColor = settings.colors.text;
+    secondaryColor = settings.colors.secondary;
+    linkColor = settings.colors.link;
+
+    initialSnapshot = snapshotDraft();
+  };
 
   const matchesPalette = (palette: PaletteColors) => {
     const bg = normalizeHexWithAlpha(bgColor);
@@ -168,7 +289,6 @@
     textColor = preset.colors.text;
     secondaryColor = preset.colors.secondary;
     linkColor = preset.colors.link;
-    markDirty();
   };
 
   const resetDefaultColors = () => {
@@ -176,49 +296,39 @@
     textColor = DEFAULT_PALETTE.text;
     secondaryColor = DEFAULT_PALETTE.secondary;
     linkColor = DEFAULT_PALETTE.link;
-    markDirty();
   };
 
-  type StyleSnapshot = {
-    element: HTMLElement;
-    values: Array<{ prop: string; value: string; priority: string }>;
-  };
-
+  type StyleEntry = { prop: string; value: string; priority: string };
   const PREVIEW_COLOR_PROPS = ['--page-bg', '--text', '--secondary', '--accent'] as const;
-  let previewSnapshots: StyleSnapshot[] = [];
+  let previewSnapshot: StyleEntry[] = [];
   let previewActive = false;
+  let previewRafId: number | null = null;
 
   $effect(() => {
     if (typeof document === 'undefined' || !canInteract) return;
 
     const root = document.documentElement;
-    const frame = document.querySelector<HTMLElement>('.site-frame');
-    const targets = frame ? [root, frame] : [root];
-
-    previewSnapshots = targets.map((element) => {
-      const props = element === root ? [...PREVIEW_COLOR_PROPS, 'color-scheme'] : [...PREVIEW_COLOR_PROPS];
-      return {
-        element,
-        values: props.map((prop) => ({
-          prop,
-          value: element.style.getPropertyValue(prop),
-          priority: element.style.getPropertyPriority(prop)
-        }))
-      };
-    });
+    const props = [...PREVIEW_COLOR_PROPS, 'color-scheme'];
+    previewSnapshot = props.map((prop) => ({
+      prop,
+      value: root.style.getPropertyValue(prop),
+      priority: root.style.getPropertyPriority(prop)
+    }));
     previewActive = true;
 
     return () => {
-      for (const { element, values } of previewSnapshots) {
-        for (const { prop, value, priority } of values) {
-          if (value) {
-            element.style.setProperty(prop, value, priority);
-          } else {
-            element.style.removeProperty(prop);
-          }
+      if (previewRafId !== null) {
+        cancelAnimationFrame(previewRafId);
+        previewRafId = null;
+      }
+      for (const { prop, value, priority } of previewSnapshot) {
+        if (value) {
+          root.style.setProperty(prop, value, priority);
+        } else {
+          root.style.removeProperty(prop);
         }
       }
-      previewSnapshots = [];
+      previewSnapshot = [];
       previewActive = false;
     };
   });
@@ -227,25 +337,59 @@
     if (typeof document === 'undefined' || !canInteract || !previewActive) return;
 
     const trimmedBg = bgColor.trim();
-    const entries: Array<[string, string]> = [
-      ['--page-bg', trimmedBg],
-      ['--text', textColor.trim()],
-      ['--secondary', secondaryColor.trim()],
-      ['--accent', linkColor.trim()]
-    ];
+    const trimmedText = textColor.trim();
+    const trimmedSecondary = secondaryColor.trim();
+    const trimmedLink = linkColor.trim();
 
-    for (const [prop, rawValue] of entries) {
-      if (!isValidHex(rawValue)) continue;
-      for (const { element } of previewSnapshots) {
-        element.style.setProperty(prop, rawValue);
-      }
+    if (previewRafId !== null) {
+      cancelAnimationFrame(previewRafId);
     }
+    previewRafId = requestAnimationFrame(() => {
+      previewRafId = null;
+      const rootStyle = document.documentElement.style;
+      const entries: Array<[string, string]> = [
+        ['--page-bg', trimmedBg],
+        ['--text', trimmedText],
+        ['--secondary', trimmedSecondary],
+        ['--accent', trimmedLink]
+      ];
 
-    if (isValidHex(trimmedBg)) {
-      const luminance = relativeLuminance(trimmedBg);
-      if (luminance !== null) {
-        document.documentElement.style.setProperty('color-scheme', luminance < 0.35 ? 'dark' : 'light');
+      for (const [prop, rawValue] of entries) {
+        if (!isValidHex(rawValue)) continue;
+        rootStyle.setProperty(prop, rawValue);
       }
+
+      if (isValidHex(trimmedBg)) {
+        const luminance = relativeLuminance(trimmedBg);
+        if (luminance !== null) {
+          rootStyle.setProperty('color-scheme', luminance < 0.35 ? 'dark' : 'light');
+        }
+      }
+    });
+
+    return () => {
+      if (previewRafId !== null) {
+        cancelAnimationFrame(previewRafId);
+        previewRafId = null;
+      }
+    };
+  });
+
+  $effect(() => {
+    if (typeof window === 'undefined' || !isDirty || !canInteract) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  });
+
+  beforeNavigate(({ cancel }) => {
+    if (typeof window === 'undefined' || !isDirty || !canInteract) return;
+    if (!window.confirm('You have unsaved settings changes. Leave this page?')) {
+      cancel();
     }
   });
 
@@ -273,10 +417,7 @@
   };
 
   onMount(async () => {
-    bgColor = settings.colors.background;
-    textColor = settings.colors.text;
-    secondaryColor = settings.colors.secondary;
-    linkColor = settings.colors.link;
+    initDraftOnce();
 
     const params = new URLSearchParams(window.location.search);
     loginMessage = params.get('loginError') || '';
@@ -285,7 +426,8 @@
     try {
       const response = await fetch(sessionEndpoint, {
         headers: { accept: 'application/json' },
-        credentials: 'same-origin'
+        credentials: 'same-origin',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       });
       if (response.status === 404 || response.status === 405 || !isJsonResponse(response)) {
         authState = 'preview';
@@ -293,6 +435,13 @@
         return;
       }
       const result = await response.json().catch(() => ({}));
+      if (response.status === 501) {
+        authState = 'preview';
+        saveUnavailable = true;
+        previewNotice = result.error || 'Settings saving is not configured on this host.';
+        loginStatus = 'idle';
+        return;
+      }
       if (response.ok && result.authenticated) {
         authState = 'authenticated';
         loginStatus = 'idle';
@@ -309,18 +458,21 @@
         loginStatus = 'error';
         loginMessage = params.get('error') || 'Sign in again.';
       }
-    } catch {
+    } catch (error) {
       authState = 'login';
       loginStatus = 'error';
-      loginMessage = 'Unable to check the settings session.';
+      loginMessage = formatRequestError(error, 'Unable to check the settings session.');
     }
   });
 
   const handleLogin = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (loggingIn) return;
     const form = event.currentTarget;
     if (!(form instanceof HTMLFormElement)) return;
 
+    const wasReauth = reauthRequired;
+    loggingIn = true;
     loginStatus = 'submitting';
     loginMessage = '';
 
@@ -329,7 +481,8 @@
         method: 'POST',
         headers: { accept: 'application/json' },
         body: new FormData(form),
-        credentials: 'same-origin'
+        credentials: 'same-origin',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || !result.authenticated) {
@@ -337,12 +490,54 @@
       }
       form.reset();
       authState = 'authenticated';
+      reauthRequired = false;
       loginStatus = 'idle';
+      loginMessage = '';
+      if (wasReauth) {
+        status = 'success';
+        message = isDirty ? 'Signed in. Your unsaved edits are ready to save.' : 'Signed in.';
+      } else {
+        status = 'idle';
+        message = '';
+      }
+    } catch (error) {
+      loginStatus = 'error';
+      loginMessage = formatRequestError(error, 'Unable to sign in.');
+    } finally {
+      loggingIn = false;
+    }
+  };
+
+  const handleLogout = async () => {
+    if (signingOut) return;
+    if (isDirty && typeof window !== 'undefined' && !window.confirm('You have unsaved changes. Sign out anyway?')) {
+      return;
+    }
+
+    signingOut = true;
+    try {
+      const response = await fetch(logoutEndpoint, {
+        method: 'POST',
+        headers: { accept: 'application/json' },
+        credentials: 'same-origin',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || 'Unable to sign out.');
+      }
+      reauthRequired = false;
+      saveUnavailable = false;
+      authState = 'login';
+      loginStatus = 'idle';
+      loginMessage = '';
       status = 'idle';
       message = '';
     } catch (error) {
-      loginStatus = 'error';
-      loginMessage = error instanceof Error ? error.message : 'Unable to sign in.';
+      status = 'error';
+      message = formatRequestError(error, 'Unable to sign out.');
+    } finally {
+      signingOut = false;
     }
   };
 
@@ -456,19 +651,41 @@
     return `${JSON.stringify(nextConfig, null, 2)}\n`;
   };
 
+  const handleDownloadConfig = () => {
+    if (!formElement) return;
+    try {
+      const jsonText = buildPreviewConfigJson(formElement);
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'site.config.json';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status = 'success';
+      message = 'Downloaded site.config.json.';
+    } catch (error) {
+      status = 'error';
+      message = error instanceof Error ? error.message : 'Unable to download site.config.json.';
+    }
+  };
+
   const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (saving || (!isPreviewOnly && reauthRequired)) return;
     const form = event.currentTarget;
     if (!(form instanceof HTMLFormElement)) return;
 
-    const submittedVersion = editVersion;
+    const submittedSnapshot = snapshotDraft();
     if (isPreviewOnly) {
       try {
         const jsonText = buildPreviewConfigJson(form);
         await navigator.clipboard.writeText(jsonText);
         status = 'success';
         message = 'Copied site.config.json to clipboard.';
-        if (editVersion === submittedVersion) formDirty = false;
+        initialSnapshot = submittedSnapshot;
       } catch (error) {
         status = 'error';
         message = error instanceof Error ? error.message : 'Unable to copy site.config.json.';
@@ -476,23 +693,31 @@
       return;
     }
 
+    saving = true;
     status = 'saving';
     message = 'Saving settings…';
 
     try {
       const response = await fetch(saveEndpoint, {
         method: 'POST',
-        body: new FormData(form)
+        headers: { accept: 'application/json' },
+        body: new FormData(form),
+        credentials: 'same-origin',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       });
       const isJson = isJsonResponse(response);
       const result = isJson ? await response.json().catch(() => null) : null;
       if (response.status === 401) {
-        authState = 'login';
+        reauthRequired = true;
         loginStatus = 'error';
         loginMessage = result?.error || 'Your settings session has expired. Sign in again.';
         status = 'idle';
         message = '';
         return;
+      }
+      if (response.status === 501) {
+        saveUnavailable = true;
+        throw new Error(result?.error || 'Settings API is not configured. Download site.config.json instead.');
       }
       if (!response.ok || !result || (!result.commit && !result.message)) {
         throw new Error(
@@ -502,12 +727,16 @@
             : 'Settings API returned an unexpected non-JSON response. Online saving requires Cloudflare Pages Worker.')
         );
       }
+      saveUnavailable = false;
+      reauthRequired = false;
       status = 'success';
       message = result.message || 'Saved. Redeploying…';
-      if (editVersion === submittedVersion) formDirty = false;
+      initialSnapshot = submittedSnapshot;
     } catch (error) {
       status = 'error';
-      message = error instanceof Error ? error.message : 'Save failed.';
+      message = formatRequestError(error, 'Save failed.');
+    } finally {
+      saving = false;
     }
   };
 </script>
@@ -534,14 +763,15 @@
             name="settingsPassword"
             type="password"
             autocomplete="current-password"
+            disabled={loggingIn}
             required
           />
         </label>
         {#if loginMessage}
           <p class="settings-login-error" role="alert">{loginMessage}</p>
         {/if}
-        <button type="submit" disabled={loginStatus === 'submitting' || loginStatus === 'checking'}>
-          {loginStatus === 'submitting' || loginStatus === 'checking' ? 'Checking…' : 'Continue'}
+        <button type="submit" disabled={loggingIn || loginStatus === 'checking'}>
+          {loggingIn || loginStatus === 'checking' ? 'Checking…' : 'Continue'}
         </button>
       </form>
       <p class="settings-help">Your password is checked securely and is not stored in this browser.</p>
@@ -568,10 +798,14 @@
     {/if}
     {#if isPreviewOnly}
       <div class="settings-preview-banner" role="note">
-        <strong>Interactive preview (read-only on static hosts)</strong> — Try the 5 color presets,
-        pickers, contrast check, and display switches live on this page. Direct browser saving
-        requires Cloudflare Pages (<code>_worker.js</code> + secrets); on GitHub Pages, copy the
-        generated <code>site.config.json</code> below and commit it to Git.
+        <strong>Interactive preview (read-only)</strong> —
+        {#if previewNotice}
+          {previewNotice}
+        {:else}
+          Try the 5 color presets, pickers, contrast check, and display switches live on this page.
+          Direct browser saving requires Cloudflare Pages (<code>_worker.js</code> + secrets); on
+          static hosts, copy or download the generated <code>site.config.json</code> below and commit it to Git.
+        {/if}
       </div>
     {:else}
       <p class="settings-note">
@@ -581,48 +815,72 @@
       </p>
     {/if}
 
+    {#if !isPreviewOnly && reauthRequired}
+      <section class="settings-login settings-reauth" aria-labelledby="settings-reauth-title">
+        <h2 id="settings-reauth-title">Session expired — sign in again</h2>
+        <p class="settings-help">Your unsaved edits are preserved below. Sign in again to save them.</p>
+        <form method="post" action={loginEndpoint} onsubmit={handleLogin}>
+          <label>
+            Admin password
+            <input
+              name="settingsPassword"
+              type="password"
+              autocomplete="current-password"
+              disabled={loggingIn}
+              required
+            />
+          </label>
+          {#if loginMessage}
+            <p class="settings-login-error" role="alert">{loginMessage}</p>
+          {/if}
+          <button type="submit" disabled={loggingIn}>
+            {loggingIn ? 'Checking…' : 'Sign in'}
+          </button>
+        </form>
+      </section>
+    {/if}
+
     <form
+      bind:this={formElement}
       class="settings-form"
       method={isPreviewOnly ? undefined : 'post'}
       action={isPreviewOnly ? undefined : saveEndpoint}
       onsubmit={handleSubmit}
-      oninput={markDirty}
-      onchange={markDirty}
     >
       <section>
         <h2>General Settings</h2>
         <div class="settings-fields-grid">
           <label>
             Site title
-            <input name="site.title" value={settings.site.title} required />
+            <input name="site.title" bind:value={draft.site.title} required />
           </label>
           <label>
             Site author
-            <input name="site.author" value={settings.site.author} required />
+            <input name="site.author" bind:value={draft.site.author} required />
           </label>
           <label class="settings-field-full">
             Site description
-            <input name="site.description" value={settings.site.description} required />
+            <input name="site.description" bind:value={draft.site.description} required />
           </label>
           <label class="settings-field-full">
             Site domain
-            <input name="site.domain" value={settings.site.domain} type="url" required />
+            <input name="site.domain" bind:value={draft.site.domain} type="url" required />
           </label>
           <label>
             Emoji as a logo
-            <input name="site.logoEmoji" value={settings.site.logoEmoji} required />
+            <input name="site.logoEmoji" bind:value={draft.site.logoEmoji} required />
           </label>
           <label>
             Site language
             <input
               name="site.lang"
-              value={settings.site.lang || 'en'}
+              bind:value={draft.site.lang}
               placeholder="en or zh-CN"
             />
           </label>
         </div>
         <label class="checkbox-row">
-          <input name="site.rtl" type="checkbox" checked={settings.site.rtl} />
+          <input name="site.rtl" type="checkbox" bind:checked={draft.site.rtl} />
           Right-to-left text
         </label>
       </section>
@@ -634,7 +892,7 @@
             Twitter username
             <input
               name="social.twitter"
-              value={settings.social.twitter.replace('https://twitter.com/', '')}
+              bind:value={draft.social.twitter}
               placeholder="username"
             />
           </label>
@@ -642,7 +900,7 @@
             Instagram username
             <input
               name="social.instagram"
-              value={settings.social.instagram.replace('https://instagram.com/', '')}
+              bind:value={draft.social.instagram}
               placeholder="username"
             />
           </label>
@@ -650,7 +908,7 @@
             GitHub username
             <input
               name="social.github"
-              value={settings.social.github.replace('https://github.com/', '')}
+              bind:value={draft.social.github}
               placeholder="username"
             />
           </label>
@@ -658,7 +916,7 @@
             YouTube link
             <input
               name="social.youtube"
-              value={settings.social.youtube}
+              bind:value={draft.social.youtube}
               type="url"
               placeholder="https://youtube.com/@channel"
             />
@@ -667,7 +925,7 @@
             Mastodon link
             <input
               name="social.mastodon"
-              value={settings.social.mastodon}
+              bind:value={draft.social.mastodon}
               type="url"
               placeholder="https://instance.social/@handle"
             />
@@ -676,7 +934,7 @@
             Public email
             <input
               name="social.email"
-              value={settings.social.email}
+              bind:value={draft.social.email}
               type="email"
               placeholder="name@example.com"
             />
@@ -826,49 +1084,70 @@
         <input type="hidden" name="features.usePositiveToggles" value="1" />
         <div class="settings-toggles">
           <label class="checkbox-row">
-            <input name="features.qrCode" type="checkbox" checked={settings.features.qrCode} />
+            <input name="features.qrCode" type="checkbox" bind:checked={draft.features.qrCode} />
             Show QR code link
           </label>
           <label class="checkbox-row">
-            <input name="features.tags" type="checkbox" checked={settings.features.tags} />
+            <input name="features.tags" type="checkbox" bind:checked={draft.features.tags} />
             Show tags link
           </label>
           <label class="checkbox-row">
-            <input name="features.archive" type="checkbox" checked={settings.features.archive} />
+            <input name="features.archive" type="checkbox" bind:checked={draft.features.archive} />
             Show archive link
           </label>
           <label class="checkbox-row">
-            <input name="features.folderName" type="checkbox" checked={settings.features.folderName} />
+            <input name="features.folderName" type="checkbox" bind:checked={draft.features.folderName} />
             Show folder name on the notes page
           </label>
           <label class="checkbox-row">
-            <input name="features.previousNext" type="checkbox" checked={settings.features.previousNext} />
+            <input name="features.previousNext" type="checkbox" bind:checked={draft.features.previousNext} />
             Show previous and next links on each note's page
           </label>
           <label class="checkbox-row">
-            <input name="features.footer" type="checkbox" checked={settings.features.footer} />
+            <input name="features.footer" type="checkbox" bind:checked={draft.features.footer} />
             Show footer on each note's page
           </label>
           <label class="checkbox-row">
-            <input name="features.metadata" type="checkbox" checked={settings.features.metadata} />
+            <input name="features.metadata" type="checkbox" bind:checked={draft.features.metadata} />
             Show metadata on each note's page
           </label>
         </div>
       </section>
 
       <div class="settings-actions">
-        <button type="submit" disabled={status === 'saving'}>
-          {isPreviewOnly ? 'Copy site.config.json' : status === 'saving' ? 'Saving…' : 'Save settings'}
+        <button type="submit" disabled={saving || (!isPreviewOnly && reauthRequired)}>
+          {isPreviewOnly ? 'Copy site.config.json' : saving ? 'Saving…' : 'Save settings'}
         </button>
+        {#if isPreviewOnly || saveUnavailable}
+          <button
+            type="button"
+            class="settings-secondary-btn"
+            onclick={handleDownloadConfig}
+          >
+            Download site.config.json
+          </button>
+        {/if}
+        {#if !isPreviewOnly}
+          <button
+            type="button"
+            class="settings-secondary-btn"
+            onclick={handleLogout}
+            disabled={signingOut || saving}
+          >
+            {signingOut ? 'Signing out…' : 'Sign out'}
+          </button>
+        {/if}
         {#if isPreviewOnly}
-          {#if formDirty}
+          {#if isDirty}
             <span class="settings-help">Previewing changes in this tab</span>
           {:else}
             <span class="settings-help">Online saving requires Cloudflare Pages</span>
           {/if}
-        {:else if status === 'saving'}
+        {:else if reauthRequired}
+          <span class="settings-help">Sign in above to save your edits</span>
+        {:else if saving}
           <span class="settings-help">Committing changes to site.config.json…</span>
-        {:else if formDirty}
+        {:else if isDirty}
           <span class="settings-help">Unsaved changes</span>
         {:else if activePresetId === 'custom'}
           <span class="settings-help">Using a custom palette</span>
@@ -877,3 +1156,51 @@
     </form>
   {/if}
 </article>
+
+<style>
+  .settings-reauth {
+    max-width: 48rem;
+    margin: 0 0 1.75rem;
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--border-strong);
+    border-inline-start: 3px solid var(--accent-ink);
+    border-radius: 0.3rem;
+    background: var(--surface-subtle);
+  }
+
+  .settings-reauth h2 {
+    margin-bottom: 0.35rem;
+  }
+
+  .settings-reauth form {
+    max-width: 24rem;
+    margin-top: 0.9rem;
+  }
+
+  .settings-secondary-btn {
+    display: inline-block;
+    padding: 0.65rem 1.15rem;
+    border: 1px solid var(--border-strong);
+    border-radius: 0.3rem;
+    background: var(--surface-elevated);
+    color: var(--text);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .settings-secondary-btn:hover:not(:disabled) {
+    opacity: 0.8;
+  }
+
+  .settings-secondary-btn:focus-visible {
+    outline: 2px solid var(--accent-ink);
+    outline-offset: 2px;
+  }
+
+  .settings-secondary-btn:disabled {
+    cursor: wait;
+    opacity: 0.6;
+  }
+</style>

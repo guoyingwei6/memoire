@@ -18,6 +18,8 @@ const shortcutsBin = '/usr/bin/shortcuts';
 const signMode = process.env.MEMOIRE_SIGN_MODE || 'people-who-know-me';
 const ALLOWED_SIGN_MODES = new Set(['people-who-know-me', 'anyone']);
 const skipLocalConfig = process.env.MEMOIRE_SKIP_LOCAL_CONFIG === '1';
+const verifyOnly = process.argv.includes('--verify-only') || process.env.MEMOIRE_VERIFY_ONLY === '1';
+const hasPlutil = fs.existsSync(plutilBin);
 
 const shortcutsDbPath = path.join(os.homedir(), 'Library', 'Shortcuts', 'Shortcuts.sqlite');
 const DEFAULT_LOCAL_ROOT_FOLDER = 'Memoire';
@@ -221,6 +223,62 @@ function getTokenVarName(wfInput) {
 }
 
 const CACHE_FILE_NAME = 'memoire-sync-cache.txt';
+const BLOB_CACHE_FILE_NAME = 'memoire-sync-blobs.json';
+const ALLOWED_BLOB_CACHE_VARS = new Set(['blobCacheOut', 'emptyBlobCache']);
+
+function convertPlistToJson(plistPath, jsonPath) {
+	if (hasPlutil) {
+		execFileSync(plutilBin, ['-convert', 'json', '-o', jsonPath, plistPath], {
+			stdio: 'inherit'
+		});
+		return;
+	}
+	execFileSync(
+		'python3',
+		[
+			'-c',
+			'import json, plistlib, sys\nwith open(sys.argv[1], "rb") as f:\n    data = plistlib.load(f)\nwith open(sys.argv[2], "w", encoding="utf-8") as f:\n    json.dump(data, f, ensure_ascii=False)',
+			plistPath,
+			jsonPath
+		],
+		{ stdio: 'inherit' }
+	);
+}
+
+function convertJsonToBinaryPlist(jsonPath, plistPath) {
+	if (hasPlutil) {
+		execFileSync(plutilBin, ['-convert', 'binary1', '-o', plistPath, jsonPath], {
+			stdio: 'inherit'
+		});
+		return;
+	}
+	execFileSync(
+		'python3',
+		[
+			'-c',
+			'import json, plistlib, sys\nwith open(sys.argv[1], "r", encoding="utf-8") as f:\n    data = json.load(f)\nwith open(sys.argv[2], "wb") as f:\n    plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)',
+			jsonPath,
+			plistPath
+		],
+		{ stdio: 'inherit' }
+	);
+}
+
+function lintBinaryPlist(plistPath) {
+	if (hasPlutil) {
+		execFileSync(plutilBin, ['-lint', plistPath], { stdio: 'inherit' });
+		return;
+	}
+	execFileSync(
+		'python3',
+		[
+			'-c',
+			'import plistlib, sys\nwith open(sys.argv[1], "rb") as f:\n    data = plistlib.load(f)\nassert isinstance(data, dict), "root must be dict"\nassert isinstance(data.get("WFWorkflowActions"), list), "missing WFWorkflowActions"',
+			plistPath
+		],
+		{ stdio: 'inherit' }
+	);
+}
 
 function unwrapAttachmentToken(param, label) {
 	if (!param || typeof param !== 'object') {
@@ -248,6 +306,10 @@ function validateActions(actions) {
 	let filterNotesCount = 0;
 	let cacheOpenCount = 0;
 	let cacheSaveCount = 0;
+	let blobCacheOpenCount = 0;
+	let blobCacheSaveCount = 0;
+	let dataImageStripCount = 0;
+	let webContentsCount = 0;
 
 	const checkTokenRefs = (node, actionIndex) => {
 		if (!node || typeof node !== 'object') return;
@@ -284,31 +346,69 @@ function validateActions(actions) {
 		}
 
 		if (ident === 'is.workflow.actions.documentpicker.open') {
-			cacheOpenCount++;
-			if (
-				params.WFShowFilePicker !== false ||
-				params.WFFileErrorIfNotFound !== false ||
-				params.WFGetFilePath !== CACHE_FILE_NAME ||
-				Object.hasOwn(params, 'WFFile') ||
-				Object.hasOwn(params, 'WFFolder')
-			) {
+			const openPath = params.WFGetFilePath;
+			const isValidOpen =
+				params.WFShowFilePicker === false &&
+				params.WFFileErrorIfNotFound === false &&
+				!Object.hasOwn(params, 'WFFile') &&
+				!Object.hasOwn(params, 'WFFolder');
+			if (openPath === CACHE_FILE_NAME && isValidOpen) {
+				cacheOpenCount++;
+			} else if (openPath === BLOB_CACHE_FILE_NAME && isValidOpen) {
+				blobCacheOpenCount++;
+			} else {
 				throw new Error(`documentpicker.open at index ${i} has invalid cache params: ${JSON.stringify(params)}`);
 			}
 		}
 
 		if (ident === 'is.workflow.actions.documentpicker.save') {
-			cacheSaveCount++;
-			if (
-				params.WFAskWhereToSave !== false ||
-				params.WFSaveFileOverwrite !== true ||
-				params.WFFileDestinationPath !== CACHE_FILE_NAME ||
-				params.WFInput?.WFSerializationType !== 'WFTextTokenAttachment' ||
-				params.WFInput?.Value?.VariableName !== 'expectedCache' ||
-				Object.hasOwn(params, 'WFFile') ||
-				Object.hasOwn(params, 'WFFolder')
-			) {
+			const savePath = params.WFFileDestinationPath;
+			const varName = params.WFInput?.Value?.VariableName;
+			const isBaseValid =
+				params.WFAskWhereToSave === false &&
+				params.WFSaveFileOverwrite === true &&
+				params.WFInput?.WFSerializationType === 'WFTextTokenAttachment' &&
+				!Object.hasOwn(params, 'WFFile') &&
+				!Object.hasOwn(params, 'WFFolder');
+			if (savePath === CACHE_FILE_NAME && isBaseValid && varName === 'expectedCache') {
+				cacheSaveCount++;
+			} else if (savePath === BLOB_CACHE_FILE_NAME && isBaseValid && ALLOWED_BLOB_CACHE_VARS.has(varName)) {
+				blobCacheSaveCount++;
+			} else {
 				throw new Error(`documentpicker.save at index ${i} has invalid cache params: ${JSON.stringify(params)}`);
 			}
+		}
+
+		if (ident === 'is.workflow.actions.text.replace') {
+			const find = params.WFReplaceTextFind;
+			if (typeof find === 'string' && find.startsWith('data:image/')) {
+				if (params.WFReplaceTextRegularExpression !== true || params.WFReplaceTextCaseSensitive !== false) {
+					throw new Error(`data:image/ strip replaceText at index ${i} must use case-insensitive regex.`);
+				}
+				if (params.WFReplaceTextReplace !== 'data:image/gif;base64,R0lGODlhAQABAAAAACw=') {
+					throw new Error(`data:image/ strip replaceText at index ${i} must replace with 1x1 GIF placeholder.`);
+				}
+				dataImageStripCount++;
+			}
+		}
+
+		if (ident === 'is.workflow.actions.gettext' && params.WFTextActionText?.Value?.string?.includes('\u241e')) {
+			const val = params.WFTextActionText.Value;
+			for (const rangeKey of Object.keys(val.attachmentsByRange || {})) {
+				const match = rangeKey.match(/^\{(\d+),\s*(\d+)\}$/);
+				if (!match) {
+					throw new Error(`Invalid attachmentsByRange key ${rangeKey} at action ${i}.`);
+				}
+				const offset = Number(match[1]);
+				const len = Number(match[2]);
+				if (val.string.slice(offset, offset + len) !== '\uFFFC') {
+					throw new Error(`Misaligned attachmentsByRange ${rangeKey} in metaLine action ${i}.`);
+				}
+			}
+		}
+
+		if (ident === 'is.workflow.actions.getwebpagecontents') {
+			webContentsCount++;
 		}
 
 		if (ident === 'is.workflow.actions.hash' && params.WFHashType !== 'MD5') {
@@ -374,8 +474,20 @@ function validateActions(actions) {
 	if (cacheOpenCount !== 1) {
 		throw new Error(`Expected exactly 1 documentpicker.open cache action, got ${cacheOpenCount}.`);
 	}
+	if (blobCacheOpenCount !== 1) {
+		throw new Error(`Expected exactly 1 documentpicker.open blob cache action, got ${blobCacheOpenCount}.`);
+	}
 	if (cacheSaveCount !== 3) {
 		throw new Error(`Expected exactly 3 documentpicker.save cache actions, got ${cacheSaveCount}.`);
+	}
+	if (blobCacheSaveCount !== 6) {
+		throw new Error(`Expected exactly 6 documentpicker.save blob cache actions, got ${blobCacheSaveCount}.`);
+	}
+	if (dataImageStripCount !== 2) {
+		throw new Error(`Expected exactly 2 data:image/ strip replaceText actions, got ${dataImageStripCount}.`);
+	}
+	if (webContentsCount !== 6) {
+		throw new Error(`Expected exactly 6 getwebpagecontents actions (fp, index, plan, batch proc, retry index, build), got ${webContentsCount}.`);
 	}
 }
 
@@ -598,6 +710,11 @@ function main() {
 			'Refusing to sign with MEMOIRE_SIGN_MODE=anyone unless MEMOIRE_SKIP_LOCAL_CONFIG=1 is set.'
 		);
 	}
+	if (!hasPlutil && !verifyOnly) {
+		throw new Error(
+			'Missing /usr/bin/plutil. On non-macOS systems, pass --verify-only (or MEMOIRE_VERIFY_ONLY=1) to compile and validate without signing.'
+		);
+	}
 
 	fs.mkdirSync(distDir, { recursive: true, mode: 0o700 });
 	fs.chmodSync(distDir, 0o700);
@@ -638,9 +755,7 @@ function main() {
 		}
 		fs.renameSync(path.join(tmpDir, emitted[0]), tmpUnsignedPath);
 
-		execFileSync(plutilBin, ['-convert', 'json', '-o', tmpJsonPath, tmpUnsignedPath], {
-			stdio: 'inherit'
-		});
+		convertPlistToJson(tmpUnsignedPath, tmpJsonPath);
 
 		const workflow = JSON.parse(fs.readFileSync(tmpJsonPath, 'utf8'));
 		const localInputs = readLocalInputs();
@@ -663,12 +778,27 @@ function main() {
 
 		fs.chmodSync(tmpJsonPath, 0o600);
 		fs.writeFileSync(tmpJsonPath, JSON.stringify(workflow, null, 2), { encoding: 'utf8', mode: 0o600 });
-		execFileSync(plutilBin, ['-convert', 'binary1', '-o', tmpUnsignedPath, tmpJsonPath], {
-			stdio: 'inherit'
-		});
+		convertJsonToBinaryPlist(tmpJsonPath, tmpUnsignedPath);
 		fs.chmodSync(tmpUnsignedPath, 0o600);
 
-		execFileSync(plutilBin, ['-lint', tmpUnsignedPath], { stdio: 'inherit' });
+		lintBinaryPlist(tmpUnsignedPath);
+
+		const converterLabel = hasPlutil ? 'plutil' : 'python3-plistlib';
+		const bindingSummary = 'single all-notes filter (no folder UUID binding)';
+		const srcLabel = localInputs.configSource ? `source=${localInputs.configSource}` : 'source=none';
+		const envLabel = envKeys.length > 0 ? `, envOverrides=${envKeys.join(',')}` : '';
+		const configSummary =
+			patchInfo.injectedCfgKeys.length > 0
+				? `config injected (${patchInfo.injectedCfgKeys.join(', ')}; ${srcLabel}${envLabel})`
+				: 'no local config injected (placeholders retained)';
+
+		if (verifyOnly) {
+			console.log(
+				`Verified Memoire-Sync (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, verify-only=true, converter=${converterLabel}, ${configSummary}, ${bindingSummary}).`
+			);
+			return;
+		}
+
 		execFileSync(
 			shortcutsBin,
 			['sign', '--mode', signMode, '--input', tmpUnsignedPath, '--output', tmpSignedPath],
@@ -694,15 +824,8 @@ function main() {
 			fs.chmodSync(unsignedShortcutPath, 0o600);
 		}
 
-		const bindingSummary = 'single all-notes filter (no folder UUID binding)';
-		const srcLabel = localInputs.configSource ? `source=${localInputs.configSource}` : 'source=none';
-		const envLabel = envKeys.length > 0 ? `, envOverrides=${envKeys.join(',')}` : '';
-		const configSummary =
-			patchInfo.injectedCfgKeys.length > 0
-				? `config injected (${patchInfo.injectedCfgKeys.join(', ')}; ${srcLabel}${envLabel})`
-				: 'no local config injected (placeholders retained)';
 		console.log(
-			`Built ${path.relative(process.cwd(), signedShortcutPath)} (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, signMode=${signMode}, ${configSummary}, ${bindingSummary}, header=${header}).`
+			`Built ${path.relative(process.cwd(), signedShortcutPath)} (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, signMode=${signMode}, converter=${converterLabel}, ${configSummary}, ${bindingSummary}, header=${header}).`
 		);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });

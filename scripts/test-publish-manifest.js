@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { normalizeFolderKey } from '../src/lib/sync/index-allowlist.js';
 import {
   PUBLISH_MANIFEST_PATH,
   createPublishManifest,
@@ -96,6 +98,17 @@ for (const file of [
 assert.throws(
   () => createPublishManifest('public-root-v1', []),
   /root must be a SHA-256/
+);
+
+const rootFromMac = createHash('sha256').update(normalizeFolderKey(' Memoire ')).digest('hex');
+const rootFromShortcut = createHash('sha256').update(normalizeFolderKey('memoire')).digest('hex');
+assert.equal(rootFromMac, rootFromShortcut, 'normalized root fingerprint must match across casing and whitespace');
+assert.deepEqual(
+  planPublishReconciliation(
+    createPublishManifest(rootFromMac, previous.files),
+    createPublishManifest(rootFromShortcut, next.files)
+  ).unchanged.length,
+  2
 );
 
 console.log('Publish manifest reconciliation tests passed.');

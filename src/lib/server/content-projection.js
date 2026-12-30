@@ -16,15 +16,29 @@ export function toContentSummary(record) {
 }
 
 /**
- * Feed collections need the rendered note body; every other collection layout
- * keeps the lightweight summary payload it used before.
+ * Feed collections need the rendered note body; grid layouts keep cover images
+ * and summaries; other layouts strip heavy fields and unused properties.
  *
- * @param {{ html: string, sourcePath: string | null, wordCount: number, readingMinutes: number, locked: boolean, lockedPayload: unknown } & Record<string, unknown>} record
+ * @param {{ html: string, sourcePath: string | null, wordCount: number, readingMinutes: number, locked: boolean, lockedPayload: unknown, coverImage?: unknown, summary?: string, properties?: Record<string, string> } & Record<string, unknown>} record
  * @param {string} layout
+ * @param {string[] | null} [previewProps]
  */
-export function toListingEntry(record, layout) {
-  const summary = toContentSummary(record);
-  return layout === 'feed' ? { ...summary, html: record.html } : summary;
+export function toListingEntry(record, layout, previewProps = null) {
+  const base = { ...toContentSummary(record) };
+  if (layout !== 'grid') {
+    base.coverImage = null;
+    base.summary = '';
+  }
+  if (Array.isArray(previewProps) && base.properties && typeof base.properties === 'object') {
+    const source = /** @type {Record<string, unknown>} */ (base.properties);
+    /** @type {Record<string, unknown>} */
+    const filtered = {};
+    for (const key of previewProps) {
+      if (Object.hasOwn(source, key)) filtered[key] = source[key];
+    }
+    base.properties = filtered;
+  }
+  return layout === 'feed' ? { ...base, html: record.html } : base;
 }
 
 /**

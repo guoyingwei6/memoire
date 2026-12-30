@@ -50,14 +50,15 @@ That means Cloudflare regenerates `content/**` and responsive WebP derivatives
 from the committed `notes-export/public-notes.json` snapshot once before
 SvelteKit builds the static site.
 
-Both `.github/workflows/verify.yml` and `.github/workflows/pages.yml` also pass
-`MEMOIRE_REPO_PRIVATE: ${{ github.event.repository.private }}` to `pnpm verify`.
-When `MEMOIRE_REPO_PRIVATE=false` (Public repository),
-`scripts/notes/build-content-from-export.mjs` aborts the build if any active
-note contains password or lock settings. Private repositories using shared
-`locked: yes` notes (`MOIRE_NOTES_PASSWORD`) should also add
-`MOIRE_NOTES_PASSWORD` to GitHub repository Actions secrets so
-`.github/workflows/verify.yml` passes in CI.
+Both `.github/workflows/verify.yml` and `.github/workflows/pages.yml` pass
+`MEMOIRE_REPO_PRIVATE: ${{ github.event.repository.private }}` to `pnpm verify`
+and cache `.cache/moire-responsive-media` via `actions/cache@v6`
+(`MOIRE_MEDIA_CACHE_DIR`). When `MEMOIRE_REPO_PRIVATE=false` (Public
+repository), `scripts/notes/build-content-from-export.mjs` aborts the build if
+any active note contains password or lock settings. Private repositories using
+shared `locked: yes` notes (`MOIRE_NOTES_PASSWORD`) should add
+`MOIRE_NOTES_PASSWORD` to GitHub repository Actions secrets so both
+`.github/workflows/verify.yml` and `.github/workflows/pages.yml` pass in CI.
 
 ## Deployment boundary
 
@@ -70,8 +71,8 @@ runs `pnpm verify` on pushes and pull requests without deploying.
 `.github/workflows/pages.yml` provides an optional static deployment to GitHub
 Pages for **public** repositories without password-locked notes or `_` drafts
 (note that GitHub Pages does not run `static/_worker.js`, so `/settings/` opens
-in read-only interactive preview mode with live theme preview and one-click
-`Copy site.config.json`):
+in read-only interactive preview mode with live theme preview, one-click
+`Copy site.config.json`, and `Download site.config.json`):
 
 1. Open `Settings -> Pages -> Build and deployment -> Source: GitHub Actions`.
 2. Open `Settings -> Secrets and variables -> Actions -> Variables` and add
@@ -79,23 +80,34 @@ in read-only interactive preview mode with live theme preview and one-click
 3. Open `Actions -> Deploy GitHub Pages` and click `Run workflow` once (or push
    a commit to `main`).
 4. On GitHub Pages, `/settings/` opens in read-only interactive preview mode
-   (test presets/colors live and copy `site.config.json` to commit in Git;
-   direct browser saving requires Cloudflare Pages).
+   (test presets/colors live and copy or download `site.config.json` to commit
+   in Git; direct browser saving requires Cloudflare Pages).
 
 On each push to `main` (or manual `workflow_dispatch`), the workflow sets
 `site.domain` and `BASE_PATH` automatically for project or user Pages sites in
-the CI working copy, runs `pnpm verify` with `MEMOIRE_REPO_PRIVATE`, and
-publishes `build/`.
+the CI working copy, runs `pnpm verify` with `MEMOIRE_REPO_PRIVATE` and
+`MOIRE_NOTES_PASSWORD`, and publishes `build/`.
 
 ## Browser cache & security headers
 
 Both `static/_headers` and the Advanced Mode Worker (`static/_worker.js`) apply
-these baseline security headers:
+baseline security headers:
 
 ```text
 X-Content-Type-Options: nosniff
 Referrer-Policy: strict-origin-when-cross-origin
+X-Frame-Options: DENY
+Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
 ```
+
+`static/_headers` also removes `! Access-Control-Allow-Origin` by default under
+`/*`, sets a Content Security Policy (`Content-Security-Policy` allowing `'self'`,
+inline styles/scripts required by SvelteKit/SSR theming, `data:`/`https:` images
+and media, and YouTube/Spotify/Apple Music embed frames), grants
+`Access-Control-Allow-Origin: *` on `/feed.xml`, `/rss.xml`, `/*/feed.xml`, and
+`/*/rss.xml`, and configures `stale-while-revalidate` caching for feeds
+(`900s`), `/search.json` (`300s`), `/sitemap.xml` and `/robots.txt` (`3600s`),
+and `/favicon.svg` / `/icon.svg` (`86400s`).
 
 They also apply this cache header to `/_app/immutable/*` (for successful
 responses in the Worker):
@@ -114,9 +126,10 @@ Cloudflare policy and are not cached for one year.
 - **Verification pipeline (`pnpm verify`)**: runs `notes:prepare` once, then
   `pnpm test`, `pnpm run check:only`, `pnpm run build:only`, and
   `pnpm test:build`. `scripts/test-build-output.js` verifies `search.json`,
-  checks `_headers` for `X-Content-Type-Options: nosniff`, confirms `sitemap.xml`
-  excludes `/search/`, and checks `og:image` meta tags for valid `https://` URLs
-  without duplicate `BASE_PATH`.
+  checks `_headers` for security, CSP, and RSS CORS rules, confirms
+  `sitemap.xml` excludes `/search/`, verifies no orphaned demo assets remain in
+  `build/`, and checks `og:image` meta tags for valid `https://` URLs without
+  duplicate `BASE_PATH`.
 - **On-demand `/search.json`**: `/search/` renders `<meta name="robots" content="noindex" />`
   (excluded from `sitemap.xml`) and fetches `/search.json` on demand rather than
   embedding the entire index in the page HTML.
@@ -131,18 +144,19 @@ Cloudflare policy and are not cached for one year.
   and static assets are served directly from the Cloudflare CDN edge.
 - **Immutable asset headers (`static/_headers`)**: serves fingerprinted
   `/_app/immutable/*` bundles with a one-year `immutable` cache lifetime and
-  baseline `X-Content-Type-Options` / `Referrer-Policy` headers.
+  baseline security, CSP, RSS CORS, and SWR cache headers.
 - **Cached responsive WebP media**: `scripts/images/generate-responsive-media.mjs`
-  filters candidate widths (`640`, `960`, `1280`, `1920` px) to those smaller
-  than `originalWidth` (falling back to `[originalWidth]` for smaller images)
-  and emits WebP derivatives (without Sharp's `{ unlimited: true }` flag) using
-  `.meta.json` caches under
-  `node_modules/.cache/imagetools/moire-responsive-media-v1` (overridable via
-  `MOIRE_MEDIA_CACHE_DIR`). For 32-character lowercase hex MD5 stems, cache
-  lookup matches on `sourceSize` without requiring `sourceMtimeMs`, avoiding
-  redundant re-encoding across CI checkouts. `src/lib/server/content.ts` excludes
-  raw raster originals in `/content/media/*.{avif,heic,heif,jpeg,jpg,png,webp}`
-  and `/content/responsive-media/**` from direct copying so `build/` ships WebP
+  (`CACHE_VERSION = 3`) filters candidate widths (`640`, `960`, `1280`, `1920`
+  px) to those `<= originalWidth` (emitting `1920w` WebP for `1920px` exported
+  photos, recording `.gif` dimensions without static WebP conversion, and
+  skipping unreferenced media when `.md` files exist) using `.meta.json` caches
+  under `node_modules/.cache/imagetools/moire-responsive-media-v1` (overridable
+  via `MOIRE_MEDIA_CACHE_DIR`, set to `.cache/moire-responsive-media` in CI).
+  For 32-character lowercase hex MD5 stems, cache lookup matches on `sourceSize`
+  without requiring `sourceMtimeMs`, avoiding redundant re-encoding across CI
+  checkouts. `src/lib/server/content.ts` excludes raw raster originals in
+  `/content/media/*.{avif,heic,heif,jpeg,jpg,png,webp}` and
+  `/content/responsive-media/**` from direct copying so `build/` ships WebP
   derivatives without original raster photos; `scripts/test-build-output.js`
   explicitly asserts zero `.heic`/`.heif` outputs in `build/`.
 - **Client hover preload**: `src/app.html` sets
@@ -150,8 +164,8 @@ Cloudflare policy and are not cached for one year.
   navigation.
 - **`inert` image lightbox**: opening an article image marks
   `<main class="site-frame">` as `inert`, locks scroll, supports `Escape`,
-  `ArrowLeft`, `ArrowRight` and swipe navigation, and restores focus to the
-  triggering link when closed.
+  `ArrowLeft`, `ArrowRight` and swipe navigation, zoom toggle, error retry, and
+  restores focus to the triggering link when closed.
 
 ## Web settings (`/settings/`)
 
@@ -163,21 +177,33 @@ When `/api/settings/session` returns HTTP `404`, `405`, or a non-JSON response
 (such as on GitHub Pages where `static/_worker.js` does not run), `/settings/`
 opens in read-only interactive preview mode: visitors can test the 5 color
 presets, pickers, contrast check, and display switches live and click
-`Copy site.config.json` to copy the resulting config for Git. Direct browser
+`Copy site.config.json` or `Download site.config.json` for Git. Direct browser
 saving still requires Cloudflare Pages (`GITHUB_REPOSITORY`, `GITHUB_TOKEN`, and
 `SETTINGS_PASSWORD`).
 
-Saving requires `GITHUB_REPOSITORY`, `GITHUB_TOKEN` and the admin password
-stored in Cloudflare as `SETTINGS_PASSWORD`. After a successful sign-in, the
-Worker creates an eight-hour HMAC-signed `HttpOnly`, `Secure`, `SameSite=Strict`
-cookie (`memoire_settings_session`). The configured password is not stored in
-the browser, `site.config.json`, or the static site bundle. Saves use the signed
-session and do not ask for the password again until it expires.
+Saving requires `GITHUB_REPOSITORY` (trimmed, optional `https://github.com/`
+prefix and `.git` suffix normalized), `GITHUB_TOKEN`, and the admin password
+stored in Cloudflare as `SETTINGS_PASSWORD`. Key derivation uses domain-separated
+WebCrypto PBKDF2-SHA256 (`100_000` iterations, constant-time comparison with
+timing-safe fallback). After a successful sign-in, the Worker creates an
+eight-hour HMAC-signed `HttpOnly`, `Secure`, `SameSite=Strict` cookie
+(`memoire_settings_session`). The configured password is not stored in the
+browser, `site.config.json`, or the static site bundle. Hardening includes a
+`64 KiB` request body limit (`413`), per-isolate `cf-connecting-ip`
+sliding-window login failure rate limiting (10 failures / 10 min -> `429` with
+`Retry-After`, cleared on success), multi-cookie parsing resistant to cookie
+tossing, `POST /api/settings/logout` (`Sign out` button, same-origin checked,
+clearing the cookie), fast JSON `404`/`405` on unknown `/api/settings/*` paths,
+`AbortSignal.timeout(10_000)` on GitHub API calls with one `GET` retry on
+`502`/`503`/`504`, automatic `409 Conflict` SHA re-read & `PUT` retry on
+`site.config.json`, and inline re-login on `401` without discarding unsaved
+draft edits.
 
 The web form controls site-level settings:
 
 - title, author, description, domain (`site.domain`), optional language
-  (`site.lang`, default `en`, e.g. `zh-CN`), logo emoji and right-to-left text;
+  (`site.lang`, default `en`, e.g. `zh-CN`; omitted `site.lang` is preserved if
+  unchanged), logo emoji and right-to-left text;
 - Twitter, Instagram, GitHub, YouTube, Mastodon and public email;
 - background, text, secondary text and link colors;
 - QR, Tags, Archive, folder-name, previous/next, footer and metadata display
@@ -185,12 +211,13 @@ The web form controls site-level settings:
   `Show archive link`, etc., submitted with `features.usePositiveToggles=1`;
   `static/_worker.js` retains compatibility with legacy `hide*` keys).
 
-`src/hooks.server.ts` injects both `site.lang` and the computed SSR
-`color-scheme` (`dark` when background luminance `< 0.35`, otherwise `light`)
-plus theme custom properties directly onto `<html>` so `:root` acts as the
-single source of truth. The settings page also displays an unsaved-changes
-indicator, a contrast warning when text vs. background contrast falls below
-`4.5`, and a dismiss button (plus 5-second auto-dismiss) on success toasts.
+`src/hooks.server.ts` injects `site.lang`, `dir` (`ltr`/`rtl`), and the computed
+SSR `color-scheme` (`dark` when background luminance `< 0.35`, otherwise
+`light`) plus theme custom properties directly onto `<html>` so `:root` acts as
+the single source of truth. The settings page displays an unsaved-changes
+indicator (binding `beforeunload` only while dirty to preserve `bfcache`), a
+contrast warning when text vs. background contrast falls below `4.5`, and a
+dismiss button (plus 5-second auto-dismiss) on success toasts.
 
 ### Color presets and live preview
 

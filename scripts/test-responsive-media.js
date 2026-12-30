@@ -79,6 +79,66 @@ try {
   assert.equal(hashedReused.generated.length, 0, 'content-addressed stems should reuse cache despite mtime changes');
   assert.equal(hashedReused.reused.length, 1);
 
+  // Test 1920px exact boundary, GIF metadata without WebP, and unreferenced skip when .md exists
+  const isoRoot = mkdtempSync(join(tmpdir(), 'moire-responsive-media-ext-'));
+  try {
+    const isoContent = join(isoRoot, 'content');
+    const isoMedia = join(isoContent, 'media');
+    const isoOut = join(isoContent, 'responsive-media');
+    const isoCache = join(isoRoot, 'cache');
+    mkdirSync(isoMedia, { recursive: true });
+
+    const photo1920 = join(isoMedia, 'exact-1920.jpg');
+    await sharp({
+      create: { width: 1920, height: 1080, channels: 3, background: { r: 120, g: 80, b: 40 } }
+    }).jpeg().toFile(photo1920);
+
+    const animGif = join(isoMedia, 'sample-anim.gif');
+    await sharp({
+      create: { width: 160, height: 90, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } }
+    }).gif().toFile(animGif);
+
+    const unreferencedPng = join(isoMedia, 'unused-photo.png');
+    await sharp({
+      create: { width: 1000, height: 600, channels: 3, background: { r: 10, g: 20, b: 30 } }
+    }).png().toFile(unreferencedPng);
+
+    writeFileSync(
+      join(isoContent, 'index.md'),
+      '![](media/exact-1920.jpg)\n\n![](media/sample-anim.gif)\n'
+    );
+
+    const extReport = JSON.parse(execFileSync(process.execPath, [
+      generator,
+      '--content', isoContent,
+      '--cache', isoCache
+    ], { encoding: 'utf8' }));
+
+    assert.equal(extReport.failed.length, 0, '1920px jpg and gif test run should succeed');
+    assert.deepEqual(
+      readdirSync(isoOut).sort(),
+      ['exact-1920-1280.webp', 'exact-1920-1920.webp', 'exact-1920-640.webp', 'exact-1920-960.webp'],
+      '1920px photo must generate 1920w WebP and neither GIF nor unreferenced image should emit WebP derivatives'
+    );
+    const dims = JSON.parse(readFileSync(join(isoContent, '.moire-media-dimensions.json'), 'utf8'));
+    assert.deepEqual(dims['exact-1920'], {
+      width: 1920,
+      height: 1080,
+      widths: [640, 960, 1280, 1920]
+    });
+    assert.deepEqual(dims['sample-anim'], {
+      width: 160,
+      height: 90
+    }, 'GIF width and height must be recorded into .moire-media-dimensions.json');
+    assert.equal(dims['unused-photo'], undefined, 'unreferenced media must be skipped when markdown files exist');
+    assert.ok(
+      extReport.skipped.some((item) => item.file === 'unused-photo.png' && /unreferenced/.test(item.reason)),
+      'report should explicitly mark unreferenced image as skipped'
+    );
+  } finally {
+    rmSync(isoRoot, { recursive: true, force: true });
+  }
+
   writeFileSync(join(contentDir, 'heic-note.md'), '![](media/referenced.heic)\n');
   writeFileSync(join(mediaDir, 'referenced.heic'), Buffer.from('not a real HEIC file'));
   const failed = await import('node:child_process').then(({ spawnSync }) => spawnSync(process.execPath, [

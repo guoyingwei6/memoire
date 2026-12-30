@@ -3,26 +3,58 @@ const CONFIG_PATH = 'site.config.json';
 const SESSION_COOKIE = 'memoire_settings_session';
 const SESSION_TTL_SECONDS = 8 * 60 * 60;
 const SESSION_CONTEXT = 'memoire-settings-session-v1';
+const PBKDF2_ITERATIONS = 100_000;
+const AUTH_DERIVE_SALT = 'memoire-settings-auth-v1';
+const HMAC_DERIVE_SALT = 'memoire-settings-hmac-v1';
+const MAX_BODY_BYTES = 64 * 1024;
+const LOGIN_RATE_LIMIT_MAX_FAILURES = 10;
+const LOGIN_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_RATE_LIMIT_MAX_IPS = 500;
+const GITHUB_TIMEOUT_MS = 10_000;
+const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=()';
+
+const derivedSecretsCache = new Map();
+const loginFailuresByIp = new Map();
+
+class HttpError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/api/settings/login') {
       if (request.method === 'POST') return loginSettings(request, env);
-      return json({ error: 'Use POST to sign in.' }, 405);
+      return methodNotAllowed('Use POST to sign in.', 'POST');
+    }
+    if (url.pathname === '/api/settings/logout') {
+      if (request.method === 'POST') return logoutSettings(request);
+      return methodNotAllowed('Use POST to sign out.', 'POST');
     }
     if (url.pathname === '/api/settings/session') {
       if (request.method === 'GET') return settingsSession(request, env);
-      return json({ error: 'Use GET to check the settings session.' }, 405);
+      return methodNotAllowed('Use GET to check the settings session.', 'GET');
     }
     if (url.pathname === '/api/settings') {
       if (request.method === 'POST') return saveSettings(request, env);
-      return json({ error: 'Use POST to save settings.' }, 405);
+      return methodNotAllowed('Use POST to save settings.', 'POST');
+    }
+    if (url.pathname.startsWith('/api/settings/')) {
+      return json({ error: 'Settings endpoint not found.' }, 404);
     }
     const response = await env.ASSETS.fetch(request);
     return withResponseHeaders(url.pathname, response);
   }
 };
+
+function methodNotAllowed(error, allow) {
+  const response = json({ error }, 405);
+  response.headers.set('allow', allow);
+  return response;
+}
 
 function applySecurityHeaders(headers) {
   if (!headers.has('x-content-type-options')) {
@@ -30,6 +62,12 @@ function applySecurityHeaders(headers) {
   }
   if (!headers.has('referrer-policy')) {
     headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+  }
+  if (!headers.has('x-frame-options')) {
+    headers.set('x-frame-options', 'DENY');
+  }
+  if (!headers.has('permissions-policy')) {
+    headers.set('permissions-policy', PERMISSIONS_POLICY);
   }
 }
 
@@ -54,7 +92,7 @@ async function saveSettings(request, env = {}) {
   try {
     const token = env.GITHUB_TOKEN;
     const password = env.SETTINGS_PASSWORD;
-    const repository = String(env.GITHUB_REPOSITORY || '').trim();
+    const rawRepository = String(env.GITHUB_REPOSITORY || '').trim();
     const branch = env.GITHUB_BRANCH || DEFAULT_BRANCH;
 
     if (!password) {
@@ -66,14 +104,16 @@ async function saveSettings(request, env = {}) {
     if (!token) {
       return settingsResponse(request, wantsHtml, { error: 'Settings API is not configured. Missing GITHUB_TOKEN.' }, 501);
     }
-    if (!repository) {
+    if (!rawRepository) {
       return settingsResponse(request, wantsHtml, { error: 'Settings API is not configured. Missing GITHUB_REPOSITORY.' }, 501);
     }
 
-    const form = await request.formData();
-    const current = await readConfig({ repository, branch, token });
-    const next = updateConfig(current.config, form);
-    const content = `${JSON.stringify(next, null, 2)}\n`;
+    const repository = normalizeRepository(rawRepository);
+    const form = await readBoundedFormData(request);
+
+    let current = await readConfig({ repository, branch, token });
+    let next = updateConfig(current.config, form);
+    let content = `${JSON.stringify(next, null, 2)}\n`;
 
     if (content === `${JSON.stringify(current.config, null, 2)}\n`) {
       return settingsResponse(request, wantsHtml, {
@@ -82,20 +122,45 @@ async function saveSettings(request, env = {}) {
       });
     }
 
-    const result = await writeConfig({
-      repository,
-      branch,
-      token,
-      sha: current.sha,
-      content,
-      message: 'Update site settings'
-    });
+    let result;
+    try {
+      result = await writeConfig({
+        repository,
+        branch,
+        token,
+        sha: current.sha,
+        content,
+        message: 'Update site settings'
+      });
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 409) throw error;
+      current = await readConfig({ repository, branch, token });
+      next = updateConfig(current.config, form);
+      content = `${JSON.stringify(next, null, 2)}\n`;
+      if (content === `${JSON.stringify(current.config, null, 2)}\n`) {
+        return settingsResponse(request, wantsHtml, {
+          message: 'No settings changed.',
+          commit: current.sha
+        });
+      }
+      result = await writeConfig({
+        repository,
+        branch,
+        token,
+        sha: current.sha,
+        content,
+        message: 'Update site settings'
+      });
+    }
 
     return settingsResponse(request, wantsHtml, {
       message: 'Saved. Redeploying…',
       commit: result.commit?.sha || null
     });
   } catch (error) {
+    if (error instanceof HttpError && error.status === 413) {
+      return json({ error: error.message }, 413);
+    }
     const message = error instanceof Error ? error.message : 'Unknown settings error.';
     return settingsResponse(request, wantsHtml, { error: message }, 400);
   }
@@ -111,13 +176,27 @@ async function loginSettings(request, env = {}) {
     return loginResponse(request, wantsHtml, { error: 'Settings login is not configured.' }, 501);
   }
 
+  const clientIp = (request.headers.get('cf-connecting-ip') || '').trim();
+  const retryAfter = getRateLimitRetryAfter(clientIp);
+  if (retryAfter > 0) {
+    const response = json({ error: 'Too many failed sign-in attempts. Try again later.' }, 429);
+    response.headers.set('retry-after', String(retryAfter));
+    return response;
+  }
+
   try {
-    const form = await request.formData();
+    const form = await readBoundedFormData(request);
     const candidate = String(form.get('settingsPassword') || '');
-    if (!(await secureEqual(candidate, String(password)))) {
+    const [expected, actual] = await Promise.all([
+      deriveSecrets(password),
+      deriveAuthDigest(candidate)
+    ]);
+    if (!constantTimeEqual(actual, expected.authDigest)) {
+      recordLoginFailure(clientIp);
       return loginResponse(request, wantsHtml, { error: 'Incorrect password.' }, 401);
     }
 
+    clearLoginFailures(clientIp);
     const session = await createSettingsSession(String(password));
     return loginResponse(
       request,
@@ -126,9 +205,21 @@ async function loginSettings(request, env = {}) {
       200,
       settingsSessionCookie(session)
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 413) {
+      return json({ error: error.message }, 413);
+    }
     return loginResponse(request, wantsHtml, { error: 'Unable to sign in.' }, 400);
   }
+}
+
+function logoutSettings(request) {
+  if (!isSameOriginMutation(request)) {
+    return json({ error: 'Cross-origin settings requests are not allowed.' }, 403);
+  }
+  const response = json({ authenticated: false }, 200);
+  response.headers.set('set-cookie', expiredSessionCookie());
+  return response;
 }
 
 async function settingsSession(request, env = {}) {
@@ -147,23 +238,27 @@ async function createSettingsSession(secret) {
 }
 
 async function hasValidSettingsSession(request, secret) {
-  const value = readCookie(request, SESSION_COOKIE);
-  if (!value) return false;
-  const parts = value.split('.');
-  if (parts.length !== 3) return false;
+  const values = readSessionCookies(request.headers.get('cookie'));
+  if (values.length === 0) return false;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  for (const value of values) {
+    const parts = value.split('.');
+    if (parts.length !== 3) continue;
 
-  const [expiresAtText, nonce, signature] = parts;
-  if (!/^\d+$/.test(expiresAtText) || !/^[a-f0-9]{32}$/i.test(nonce) || !signature) return false;
-  const expiresAt = Number(expiresAtText);
-  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Math.floor(Date.now() / 1000)) return false;
+    const [expiresAtText, nonce, signature] = parts;
+    if (!/^\d+$/.test(expiresAtText) || !/^[a-f0-9]{32}$/i.test(nonce) || !signature) continue;
+    const expiresAt = Number(expiresAtText);
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= nowSeconds) continue;
 
-  const payload = `${expiresAtText}.${nonce}`;
-  return verifySession(payload, signature, secret);
+    const payload = `${expiresAtText}.${nonce}`;
+    if (await verifySession(payload, signature, secret)) return true;
+  }
+  return false;
 }
 
 async function signSession(payload, secret) {
-  const key = await sessionKey(secret, ['sign']);
-  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${SESSION_CONTEXT}:${payload}`));
+  const { hmacKey } = await deriveSecrets(secret);
+  const signature = await crypto.subtle.sign('HMAC', hmacKey, new TextEncoder().encode(`${SESSION_CONTEXT}:${payload}`));
   return base64UrlEncode(new Uint8Array(signature));
 }
 
@@ -174,54 +269,205 @@ async function verifySession(payload, signature, secret) {
   } catch {
     return false;
   }
-  const key = await sessionKey(secret, ['verify']);
+  const { hmacKey } = await deriveSecrets(secret);
   return crypto.subtle.verify(
     'HMAC',
-    key,
+    hmacKey,
     bytes,
     new TextEncoder().encode(`${SESSION_CONTEXT}:${payload}`)
   );
 }
 
-function sessionKey(secret, usages) {
-  return crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    usages
-  );
+async function deriveSecrets(secret) {
+  const text = String(secret);
+  const cacheKey = await sha256Hex(text);
+  const cached = derivedSecretsCache.get(cacheKey);
+  if (cached) return cached;
+
+  const encoder = new TextEncoder();
+  const promise = (async () => {
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(text),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    );
+    const [authBits, hmacBits] = await Promise.all([
+      crypto.subtle.deriveBits(
+        { name: 'PBKDF2', hash: 'SHA-256', salt: encoder.encode(AUTH_DERIVE_SALT), iterations: PBKDF2_ITERATIONS },
+        keyMaterial,
+        256
+      ),
+      crypto.subtle.deriveBits(
+        { name: 'PBKDF2', hash: 'SHA-256', salt: encoder.encode(HMAC_DERIVE_SALT), iterations: PBKDF2_ITERATIONS },
+        keyMaterial,
+        256
+      )
+    ]);
+    const authDigest = new Uint8Array(authBits);
+    const hmacKey = await crypto.subtle.importKey(
+      'raw',
+      hmacBits,
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign', 'verify']
+    );
+    return { authDigest, hmacKey };
+  })();
+
+  if (derivedSecretsCache.size >= 16) {
+    const oldestKey = derivedSecretsCache.keys().next().value;
+    if (oldestKey !== undefined) derivedSecretsCache.delete(oldestKey);
+  }
+  derivedSecretsCache.set(cacheKey, promise);
+  try {
+    return await promise;
+  } catch (error) {
+    derivedSecretsCache.delete(cacheKey);
+    throw error;
+  }
 }
 
-async function secureEqual(left, right) {
+async function deriveAuthDigest(candidate) {
   const encoder = new TextEncoder();
-  const [leftHash, rightHash] = await Promise.all([
-    crypto.subtle.digest('SHA-256', encoder.encode(left)),
-    crypto.subtle.digest('SHA-256', encoder.encode(right))
-  ]);
-  const leftBytes = new Uint8Array(leftHash);
-  const rightBytes = new Uint8Array(rightHash);
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(String(candidate)),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: encoder.encode(AUTH_DERIVE_SALT), iterations: PBKDF2_ITERATIONS },
+    keyMaterial,
+    256
+  );
+  return new Uint8Array(bits);
+}
+
+async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function constantTimeEqual(left, right) {
+  const leftBytes = left instanceof Uint8Array ? left : new Uint8Array(left);
+  const rightBytes = right instanceof Uint8Array ? right : new Uint8Array(right);
+  if (leftBytes.byteLength !== rightBytes.byteLength) return false;
+  if (typeof crypto?.subtle?.timingSafeEqual === 'function') {
+    return crypto.subtle.timingSafeEqual(leftBytes, rightBytes);
+  }
   let difference = 0;
-  for (let index = 0; index < leftBytes.length; index += 1) {
+  for (let index = 0; index < leftBytes.byteLength; index += 1) {
     difference |= leftBytes[index] ^ rightBytes[index];
   }
   return difference === 0;
 }
 
-function readCookie(request, name) {
-  const cookie = request.headers.get('cookie') || '';
-  for (const part of cookie.split(';')) {
-    const separator = part.indexOf('=');
-    if (separator < 0) continue;
-    if (part.slice(0, separator).trim() === name) {
-      return part.slice(separator + 1).trim();
+function pruneFailures(timestamps, now) {
+  const cutoff = now - LOGIN_RATE_LIMIT_WINDOW_MS;
+  let start = 0;
+  while (start < timestamps.length && timestamps[start] <= cutoff) start += 1;
+  return start > 0 ? timestamps.slice(start) : timestamps;
+}
+
+function getRateLimitRetryAfter(ip, now = Date.now()) {
+  if (!ip) return 0;
+  const existing = loginFailuresByIp.get(ip);
+  if (!existing) return 0;
+  const active = pruneFailures(existing, now);
+  if (active.length === 0) {
+    loginFailuresByIp.delete(ip);
+    return 0;
+  }
+  if (active !== existing) loginFailuresByIp.set(ip, active);
+  if (active.length < LOGIN_RATE_LIMIT_MAX_FAILURES) return 0;
+  const retryMs = active[0] + LOGIN_RATE_LIMIT_WINDOW_MS - now;
+  return Math.max(1, Math.ceil(retryMs / 1000));
+}
+
+function recordLoginFailure(ip, now = Date.now()) {
+  if (!ip) return;
+  const existing = loginFailuresByIp.get(ip);
+  const active = existing ? pruneFailures(existing, now) : [];
+  active.push(now);
+  if (loginFailuresByIp.has(ip)) {
+    loginFailuresByIp.delete(ip);
+  } else if (loginFailuresByIp.size >= LOGIN_RATE_LIMIT_MAX_IPS) {
+    for (const [key, list] of loginFailuresByIp) {
+      if (pruneFailures(list, now).length === 0) loginFailuresByIp.delete(key);
+    }
+    if (loginFailuresByIp.size >= LOGIN_RATE_LIMIT_MAX_IPS) {
+      const oldestIp = loginFailuresByIp.keys().next().value;
+      if (oldestIp !== undefined) loginFailuresByIp.delete(oldestIp);
     }
   }
-  return '';
+  loginFailuresByIp.set(ip, active);
+}
+
+function clearLoginFailures(ip) {
+  if (!ip) return;
+  loginFailuresByIp.delete(ip);
+}
+
+async function readBoundedFormData(request) {
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader.trim());
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      throw new HttpError('Request body is too large.', 413);
+    }
+  }
+  if (!request.body) return new FormData();
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new HttpError('Request body is too large.', 413);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const buffer = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const headers = new Headers();
+  const contentType = request.headers.get('content-type');
+  if (contentType) headers.set('content-type', contentType);
+  return new Response(buffer, { headers }).formData();
+}
+
+function readSessionCookies(cookieHeader) {
+  const values = [];
+  for (const part of String(cookieHeader || '').split(';')) {
+    const separator = part.indexOf('=');
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() === SESSION_COOKIE) {
+      const value = part.slice(separator + 1).trim();
+      if (value) values.push(value);
+    }
+  }
+  return values;
 }
 
 function settingsSessionCookie(value) {
-  return `${SESSION_COOKIE}=${value}; Path=/api/settings; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; Secure; SameSite=Strict`;
+  return `${SESSION_COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/api/settings; Max-Age=${SESSION_TTL_SECONDS}`;
+}
+
+function expiredSessionCookie() {
+  return `${SESSION_COOKIE}=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/api/settings`;
 }
 
 function isSameOriginMutation(request) {
@@ -229,6 +475,18 @@ function isSameOriginMutation(request) {
   const origin = request.headers.get('origin');
   const fetchSite = request.headers.get('sec-fetch-site');
   return origin === requestOrigin && (!fetchSite || fetchSite === 'same-origin');
+}
+
+function normalizeRepository(raw) {
+  let value = String(raw || '').trim();
+  if (!value) return '';
+  value = value.replace(/^https:\/\/github\.com\//i, '');
+  value = value.replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  const match = value.match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/);
+  if (!match || match[2] === '.' || match[2] === '..') {
+    throw new Error('Invalid GITHUB_REPOSITORY setting. Expected owner/repo.');
+  }
+  return value;
 }
 
 function updateConfig(config, form) {
@@ -245,9 +503,13 @@ function updateConfig(config, form) {
   next.site.domain = siteUrl(requiredText(form, 'site.domain'));
   next.site.logoEmoji = requiredText(form, 'site.logoEmoji');
   if (form.has('site.lang')) {
+    const hadLang = Object.prototype.hasOwnProperty.call(config.site || {}, 'lang') && Boolean(config.site.lang);
     const lang = optionalLang(form, 'site.lang');
-    if (lang) next.site.lang = lang;
-    else delete next.site.lang;
+    if (!lang || (!hadLang && lang.toLowerCase() === 'en')) {
+      delete next.site.lang;
+    } else {
+      next.site.lang = lang;
+    }
   }
   next.site.rtl = checked(form, 'site.rtl');
 
@@ -306,22 +568,43 @@ async function writeConfig({ repository, branch, token, sha, content, message })
 }
 
 async function github(url, { token, method = 'GET', body } = {}) {
-  const response = await fetch(url, {
-    method,
-    headers: {
-      accept: 'application/vnd.github+json',
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json',
-      'user-agent': 'memoire-settings'
-    },
-    body
-  });
-  if (!response.ok) {
-    throw new Error(
-      `GitHub API request failed (HTTP ${response.status}). Verify GITHUB_TOKEN permissions and repository settings.`
+  const maxAttempts = method === 'GET' ? 2 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers: {
+          accept: 'application/vnd.github+json',
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          'user-agent': 'memoire-settings'
+        },
+        body,
+        signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS)
+      });
+    } catch (error) {
+      if (attempt < maxAttempts) continue;
+      const isTimeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+      throw new Error(
+        isTimeout
+          ? 'GitHub API request timed out. Please try again.'
+          : 'GitHub API network request failed. Please try again.'
+      );
+    }
+    if (response.ok) return response;
+    if (
+      method === 'GET'
+      && attempt < maxAttempts
+      && (response.status === 502 || response.status === 503 || response.status === 504)
+    ) {
+      continue;
+    }
+    throw new HttpError(
+      `GitHub API request failed (HTTP ${response.status}). Verify GITHUB_TOKEN permissions and repository settings.`,
+      response.status
     );
   }
-  return response;
 }
 
 function object(value, name) {

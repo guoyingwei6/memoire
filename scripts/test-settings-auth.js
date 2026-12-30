@@ -3,18 +3,22 @@ import worker from '../static/_worker.js';
 
 const origin = 'https://memoire.example';
 const password = 'correct horse battery staple';
+let assetFetchCalls = 0;
 const env = {
   SETTINGS_PASSWORD: password,
   GITHUB_TOKEN: 'test-token',
   GITHUB_REPOSITORY: 'example/memoire',
   ASSETS: {
-    fetch: () => new Response('asset', {
-      headers: { 'cache-control': 'public, max-age=14400, must-revalidate' }
-    })
+    fetch: () => {
+      assetFetchCalls += 1;
+      return new Response('asset', {
+        headers: { 'cache-control': 'public, max-age=14400, must-revalidate' }
+      });
+    }
   }
 };
 
-const formRequest = (pathname, value, cookie = '') => {
+const formRequest = (pathname, value, cookie = '', extraHeaders = {}) => {
   const form = new FormData();
   form.set('settingsPassword', value);
   return new Request(`${origin}${pathname}`, {
@@ -23,7 +27,8 @@ const formRequest = (pathname, value, cookie = '') => {
       accept: 'application/json',
       origin,
       'sec-fetch-site': 'same-origin',
-      ...(cookie ? { cookie } : {})
+      ...(cookie ? { cookie } : {}),
+      ...extraHeaders
     },
     body: form
   });
@@ -47,6 +52,25 @@ assert.equal(
 );
 assert.equal(ordinaryAsset.headers.get('x-content-type-options'), 'nosniff');
 assert.equal(ordinaryAsset.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+assert.equal(ordinaryAsset.headers.get('x-frame-options'), 'DENY');
+assert.equal(ordinaryAsset.headers.get('permissions-policy'), 'camera=(), microphone=(), geolocation=(), payment=()');
+
+const beforeUnknownCalls = assetFetchCalls;
+const unknownRoute = await worker.fetch(new Request(`${origin}/api/settings/unknown`), env);
+assert.equal(unknownRoute.status, 404, 'unknown /api/settings/* routes must return fast JSON 404');
+assert.match(unknownRoute.headers.get('content-type') || '', /^application\/json\b/i);
+assert.equal(assetFetchCalls, beforeUnknownCalls, 'unknown /api/settings/* must not invoke ASSETS.fetch');
+
+for (const [method, pathname] of [
+  ['GET', '/api/settings/login'],
+  ['GET', '/api/settings/logout'],
+  ['DELETE', '/api/settings/session'],
+  ['PUT', '/api/settings']
+]) {
+  const unsupported = await worker.fetch(new Request(`${origin}${pathname}`, { method }), env);
+  assert.equal(unsupported.status, 405, `${method} ${pathname} must return 405`);
+  assert.equal(assetFetchCalls, beforeUnknownCalls, `${method} ${pathname} must not invoke ASSETS.fetch`);
+}
 
 const crossOriginLogin = await worker.fetch(
   new Request(`${origin}/api/settings/login`, {
@@ -71,11 +95,11 @@ assert.equal(login.status, 200, 'the configured password must sign in');
 assert.deepEqual(await login.json(), { authenticated: true });
 
 const setCookie = login.headers.get('set-cookie') || '';
-assert.match(setCookie, /^memoire_settings_session=/, 'login must create a dedicated settings session cookie');
-assert.match(setCookie, /;\s*HttpOnly\b/i, 'the session cookie must be HttpOnly');
-assert.match(setCookie, /;\s*Secure\b/i, 'the session cookie must be Secure');
-assert.match(setCookie, /;\s*SameSite=Strict\b/i, 'the session cookie must use SameSite=Strict');
-assert.match(setCookie, /;\s*Path=\/api\/settings\b/i, 'the session cookie must be limited to settings API routes');
+assert.match(
+  setCookie,
+  /^memoire_settings_session=\d+\.[a-f0-9]{32}\.[A-Za-z0-9_-]+;\s*HttpOnly;\s*Secure;\s*SameSite=Strict;\s*Path=\/api\/settings/i,
+  'login must create a dedicated signed session cookie with required attributes'
+);
 assert.doesNotMatch(setCookie, new RegExp(password, 'i'), 'the session cookie must not contain the admin password');
 
 const cookie = setCookie.split(';', 1)[0];
@@ -93,6 +117,155 @@ const tampered = await worker.fetch(new Request(`${origin}/api/settings/session`
   headers: { accept: 'application/json', cookie: tamperedCookie }
 }), env);
 assert.equal(tampered.status, 401, 'a modified session cookie must be rejected');
+
+// Multi-cookie anti-tossing: a poisoned cookie earlier in the Cookie header must not block a valid one.
+const tossedCookies = `${cookieName}=poisoned.bad.sig; ${tamperedCookie}; ${cookie}`;
+const multiCookieSession = await worker.fetch(new Request(`${origin}/api/settings/session`, {
+  headers: { accept: 'application/json', cookie: tossedCookies }
+}), env);
+assert.equal(multiCookieSession.status, 200, 'a valid cookie after poisoned cookies must authenticate');
+assert.deepEqual(await multiCookieSession.json(), { authenticated: true });
+
+// Logout endpoint
+const crossOriginLogout = await worker.fetch(
+  new Request(`${origin}/api/settings/logout`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      cookie,
+      origin: 'https://other.memoire.example',
+      'sec-fetch-site': 'same-site'
+    }
+  }),
+  env
+);
+assert.equal(crossOriginLogout.status, 403, 'cross-origin logout must be rejected');
+
+const logout = await worker.fetch(
+  new Request(`${origin}/api/settings/logout`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      cookie,
+      origin,
+      'sec-fetch-site': 'same-origin'
+    }
+  }),
+  env
+);
+assert.equal(logout.status, 200, 'same-origin POST /api/settings/logout must succeed');
+assert.deepEqual(await logout.json(), { authenticated: false });
+assert.equal(
+  logout.headers.get('set-cookie'),
+  'memoire_settings_session=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/api/settings',
+  'logout must expire the session cookie'
+);
+
+// 413 body cap (declared content-length + actual streamed body size)
+const oversizedForm = new FormData();
+oversizedForm.set('settingsPassword', 'a'.repeat(65 * 1024));
+const oversizedLogin = await worker.fetch(
+  new Request(`${origin}/api/settings/login`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      origin,
+      'sec-fetch-site': 'same-origin'
+    },
+    body: oversizedForm
+  }),
+  env
+);
+assert.equal(oversizedLogin.status, 413, 'oversized login body must return 413');
+assert.match(oversizedLogin.headers.get('content-type') || '', /^application\/json\b/i);
+
+const declaredTooLarge = await worker.fetch(
+  new Request(`${origin}/api/settings`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      cookie,
+      origin,
+      'sec-fetch-site': 'same-origin',
+      'content-length': String(64 * 1024 + 1)
+    },
+    body: new FormData()
+  }),
+  env
+);
+assert.equal(declaredTooLarge.status, 413, 'declared content-length over 64 KiB must return 413');
+
+// Streamed body without content-length over 64 KiB
+const oversizedStream = new ReadableStream({
+  start(controller) {
+    controller.enqueue(new Uint8Array(64 * 1024 + 16));
+    controller.close();
+  }
+});
+const streamedTooLarge = await worker.fetch(
+  new Request(`${origin}/api/settings`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      cookie,
+      origin,
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/x-www-form-urlencoded'
+    },
+    body: oversizedStream,
+    duplex: 'half'
+  }),
+  env
+);
+assert.equal(streamedTooLarge.status, 413, 'streamed body over 64 KiB must return 413');
+
+// Per-IP sliding-window rate limiter + reset on success
+const rateLimitIp = '203.0.113.10';
+for (let attempt = 1; attempt <= 10; attempt += 1) {
+  const res = await worker.fetch(
+    formRequest('/api/settings/login', 'wrong password', '', { 'cf-connecting-ip': rateLimitIp }),
+    env
+  );
+  assert.equal(res.status, 401, `failure ${attempt} from ${rateLimitIp} must return 401`);
+}
+const throttled = await worker.fetch(
+  formRequest('/api/settings/login', password, '', { 'cf-connecting-ip': rateLimitIp }),
+  env
+);
+assert.equal(throttled.status, 429, '11th attempt after 10 failures must return 429 even with correct password');
+assert(Number(throttled.headers.get('retry-after')) > 0, '429 response must include positive Retry-After header');
+
+const otherIpLogin = await worker.fetch(
+  formRequest('/api/settings/login', password, '', { 'cf-connecting-ip': '203.0.113.11' }),
+  env
+);
+assert.equal(otherIpLogin.status, 200, 'rate limit for one IP must not block another IP');
+
+const resetIp = '203.0.113.12';
+for (let attempt = 1; attempt <= 9; attempt += 1) {
+  const res = await worker.fetch(
+    formRequest('/api/settings/login', 'wrong password', '', { 'cf-connecting-ip': resetIp }),
+    env
+  );
+  assert.equal(res.status, 401);
+}
+const resetSuccess = await worker.fetch(
+  formRequest('/api/settings/login', password, '', { 'cf-connecting-ip': resetIp }),
+  env
+);
+assert.equal(resetSuccess.status, 200, 'valid login before reaching limit must succeed and reset bucket');
+for (let attempt = 1; attempt <= 10; attempt += 1) {
+  const res = await worker.fetch(
+    formRequest('/api/settings/login', 'wrong password', '', { 'cf-connecting-ip': resetIp }),
+    env
+  );
+  assert.equal(res.status, 401, `post-reset failure ${attempt} must return 401`);
+}
+const postResetThrottled = await worker.fetch(
+  formRequest('/api/settings/login', 'wrong password', '', { 'cf-connecting-ip': resetIp }),
+  env
+);
+assert.equal(postResetThrottled.status, 429, '11th post-reset failure must return 429');
 
 const unauthenticatedSave = await worker.fetch(
   new Request(`${origin}/api/settings`, {
@@ -175,11 +348,14 @@ saveForm.set('features.metadata', 'on');
 
 const originalFetch = globalThis.fetch;
 let writtenConfig = null;
-globalThis.fetch = async (_url, options = {}) => {
+let lastGithubUrl = '';
+let activeRemoteConfig = currentConfig;
+globalThis.fetch = async (url, options = {}) => {
+  lastGithubUrl = String(url);
   if ((options.method || 'GET') === 'GET') {
     return Response.json({
       sha: 'config-sha',
-      content: Buffer.from(`${JSON.stringify(currentConfig, null, 2)}\n`).toString('base64')
+      content: Buffer.from(`${JSON.stringify(activeRemoteConfig, null, 2)}\n`).toString('base64')
     });
   }
   writtenConfig = JSON.parse(Buffer.from(JSON.parse(options.body).content, 'base64').toString('utf8'));
@@ -192,7 +368,7 @@ try {
       method: 'POST',
       headers: {
         accept: 'application/json',
-        cookie,
+        cookie: tossedCookies,
         origin,
         'sec-fetch-site': 'same-origin'
       },
@@ -212,6 +388,36 @@ try {
   );
   assert.equal(authenticatedSave.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(authenticatedSave.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+  assert.equal(authenticatedSave.headers.get('x-frame-options'), 'DENY');
+
+  // Omitted site.lang preservation when submitting 'en' on a config without site.lang
+  const enLangForm = new FormData();
+  for (const [key, value] of saveForm.entries()) enLangForm.set(key, value);
+  enLangForm.set('site.lang', 'en');
+  const enLangSave = await worker.fetch(
+    new Request(`${origin}/api/settings`, {
+      method: 'POST',
+      headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+      body: enLangForm
+    }),
+    env
+  );
+  assert.equal(enLangSave.status, 200);
+  assert.equal('lang' in writtenConfig.site, false, 'omitted site.lang must stay omitted when submitting en');
+
+  // When existing site.lang is set (e.g. zh-CN), submitting 'en' writes it explicitly.
+  activeRemoteConfig = { ...currentConfig, site: { ...currentConfig.site, lang: 'zh-CN' } };
+  const switchToEnSave = await worker.fetch(
+    new Request(`${origin}/api/settings`, {
+      method: 'POST',
+      headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+      body: enLangForm
+    }),
+    env
+  );
+  assert.equal(switchToEnSave.status, 200);
+  assert.equal(writtenConfig.site.lang, 'en', 'existing site.lang must update to en when explicitly changed');
+  activeRemoteConfig = currentConfig;
 
   const positiveForm = new FormData();
   for (const [key, value] of saveForm.entries()) {
@@ -251,6 +457,81 @@ try {
   );
   assert.equal(clearLangSave.status, 200);
   assert.equal('lang' in writtenConfig.site, false, 'empty site.lang must delete next.site.lang');
+
+  // GITHUB_REPOSITORY URL normalization
+  const urlRepoSave = await worker.fetch(
+    new Request(`${origin}/api/settings`, {
+      method: 'POST',
+      headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+      body: saveForm
+    }),
+    { ...env, GITHUB_REPOSITORY: '  https://github.com/example/memoire.git  ' }
+  );
+  assert.equal(urlRepoSave.status, 200);
+  assert.equal(
+    lastGithubUrl,
+    'https://api.github.com/repos/example/memoire/contents/site.config.json',
+    'GITHUB_REPOSITORY URL and .git suffix must be normalized to owner/repo'
+  );
+
+  const invalidRepoSave = await worker.fetch(
+    new Request(`${origin}/api/settings`, {
+      method: 'POST',
+      headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+      body: saveForm
+    }),
+    { ...env, GITHUB_REPOSITORY: 'not-a-valid-repo' }
+  );
+  assert.equal(invalidRepoSave.status, 400, 'invalid GITHUB_REPOSITORY must be rejected');
+
+  // 409 Conflict automatic SHA re-read & retry
+  let getCalls = 0;
+  let putCalls = 0;
+  const seenShas = [];
+  globalThis.fetch = async (_url, options = {}) => {
+    const method = options.method || 'GET';
+    if (method === 'GET') {
+      getCalls += 1;
+      return Response.json({
+        sha: getCalls === 1 ? 'stale-sha' : 'fresh-sha',
+        content: Buffer.from(`${JSON.stringify(currentConfig, null, 2)}\n`).toString('base64')
+      });
+    }
+    putCalls += 1;
+    const payload = JSON.parse(options.body);
+    seenShas.push(payload.sha);
+    if (putCalls === 1) {
+      return new Response('conflict', { status: 409 });
+    }
+    return Response.json({ commit: { sha: 'retry-commit-sha' } });
+  };
+  const conflictRetrySave = await worker.fetch(
+    new Request(`${origin}/api/settings`, {
+      method: 'POST',
+      headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+      body: saveForm
+    }),
+    env
+  );
+  assert.equal(conflictRetrySave.status, 200, 'PUT 409 conflict must re-GET latest SHA and retry once');
+  assert.deepEqual(await conflictRetrySave.json(), {
+    message: 'Saved. Redeploying…',
+    commit: 'retry-commit-sha'
+  });
+  assert.equal(getCalls, 2);
+  assert.equal(putCalls, 2);
+  assert.deepEqual(seenShas, ['stale-sha', 'fresh-sha']);
+
+  // Restore standard mock for validation tests
+  globalThis.fetch = async (_url, options = {}) => {
+    if ((options.method || 'GET') === 'GET') {
+      return Response.json({
+        sha: 'config-sha',
+        content: Buffer.from(`${JSON.stringify(currentConfig, null, 2)}\n`).toString('base64')
+      });
+    }
+    return Response.json({ commit: { sha: 'saved-commit-sha' } });
+  };
 
   for (const [field, value] of [
     ['site.lang', 'invalid lang!'],

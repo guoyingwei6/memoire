@@ -15,5 +15,6 @@ export const handle: Handle = ({ event, resolve }) =>
     transformPageChunk: ({ html }) =>
       html
         .replace('%memoire.lang%', () => escapeAttr(config.lang))
+        .replace('%memoire.dir%', () => (config.rtl ? 'rtl' : 'ltr'))
         .replace('%memoire.theme%', () => escapeAttr(themeStyle))
   });

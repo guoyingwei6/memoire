@@ -3,49 +3,65 @@
   import { replaceState } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
-  import type { SearchEntry } from '#lib/content.ts';
+  import { tagSlug, type SearchEntry } from '#lib/content.ts';
   import { formatDisplayDate } from '#lib/date.js';
-  import { buildSearchSnippet, filterSearchEntries } from '#lib/search.js';
+  import {
+    buildSearchSnippet,
+    filterSearchEntries,
+    highlightSearchParts,
+    loadCachedSearchIndex
+  } from '#lib/search.js';
   import { config } from '../../../moire.config';
 
   let entries = $state<SearchEntry[]>([]);
   let loadingIndex = $state(true);
   let loadError = $state('');
   let query = $state('');
+  let activeQuery = $state('');
+  let isComposing = $state(false);
   let mounted = $state(false);
-  let lastRouteQuery = $state<string | null>(null);
+  let lastRouteQuery: string | null = null;
   let searchInput: HTMLInputElement;
 
   const base = resolve('').slice(0, -1);
-  const tagHref = (tag: string) =>
-    `${base}/tags/${encodeURIComponent(tag.normalize('NFC').trim().toLocaleLowerCase().replace(/\s+/g, '-'))}/`;
-  const results = $derived(filterSearchEntries(entries, query));
-  const hasQuery = $derived(query.trim().length > 0);
+  const tagHref = (tag: string) => `${base}/tags/${encodeURIComponent(tagSlug(tag))}/`;
+  const results = $derived(filterSearchEntries(entries, activeQuery));
+  const hasQuery = $derived(activeQuery.trim().length > 0);
   const resultCount = $derived(`${results.length} ${results.length === 1 ? 'result' : 'results'}`);
   const canonical = `${config.url.replace(/\/$/, '')}/search/`;
 
   const displayDate = (value: string) => formatDisplayDate(value);
 
-  const loadSearchIndex = async () => {
+  const loadSearchIndex = async (force = false) => {
+    loadingIndex = true;
+    loadError = '';
     try {
-      const response = await fetch(`${base}/search.json`, { credentials: 'same-origin' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const payload = await response.json();
-      entries = Array.isArray(payload) ? payload : [];
+      entries = await loadCachedSearchIndex(base, { force });
     } catch {
-      loadError = 'Unable to load the search index. Reload the page to try again.';
+      loadError = 'Unable to load the search index.';
     } finally {
       loadingIndex = false;
     }
   };
 
+  const retryLoad = () => {
+    void loadSearchIndex(true);
+  };
+
   onMount(() => {
     const initial = page.url.searchParams.get('q') ?? '';
     lastRouteQuery = initial;
-    if (initial) query = initial;
+    if (initial) {
+      query = initial;
+      activeQuery = initial;
+    }
     mounted = true;
     searchInput?.focus();
     void loadSearchIndex();
+  });
+
+  $effect(() => {
+    if (!isComposing) activeQuery = query;
   });
 
   $effect(() => {
@@ -53,23 +69,41 @@
     const routeQuery = page.url.searchParams.get('q') ?? '';
     if (routeQuery !== lastRouteQuery) {
       lastRouteQuery = routeQuery;
+      isComposing = false;
       query = routeQuery;
+      activeQuery = routeQuery;
     }
   });
 
   $effect(() => {
-    if (!mounted) return;
-    const trimmed = query.trim();
+    if (!mounted || isComposing) return;
+    const trimmed = activeQuery.trim();
     if (trimmed === lastRouteQuery) return;
-    const url = new URL(page.url.href);
-    if (trimmed) url.searchParams.set('q', trimmed);
-    else url.searchParams.delete('q');
-    lastRouteQuery = trimmed;
-    replaceState(url, page.state);
+    const timer = setTimeout(() => {
+      const url = new URL(window.location.href);
+      if (trimmed) url.searchParams.set('q', trimmed);
+      else url.searchParams.delete('q');
+      lastRouteQuery = trimmed;
+      replaceState(url, page.state);
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+    };
   });
 
+  const handleCompositionStart = () => {
+    isComposing = true;
+  };
+
+  const handleCompositionEnd = () => {
+    isComposing = false;
+    activeQuery = query;
+  };
+
   const clearSearch = () => {
+    isComposing = false;
     query = '';
+    activeQuery = '';
     searchInput.focus();
   };
 </script>
@@ -97,6 +131,8 @@
       placeholder="Title, text or tag"
       autocomplete="off"
       aria-controls="search-results"
+      oncompositionstart={handleCompositionStart}
+      oncompositionend={handleCompositionEnd}
     />
     {#if query}
       <button type="button" onclick={clearSearch}>Clear</button>
@@ -105,20 +141,36 @@
 </div>
 
 <p class="search-status" role="status" aria-live="polite" aria-atomic="true">
-  {#if loadError}{loadError}{:else if !hasQuery}Type a word or tag to search public notes.{:else if loadingIndex}Loading search index…{:else}{resultCount}{/if}
+  {#if loadError}
+    {loadError} <button type="button" class="search-retry" onclick={retryLoad}>Retry</button>
+  {:else if !hasQuery}
+    Type a word or tag to search public notes.
+  {:else if loadingIndex}
+    Loading search index…
+  {:else}
+    {resultCount}
+  {/if}
 </p>
 
 <div id="search-results">
   {#if hasQuery && !loadingIndex && !loadError && results.length}
     <ol class="search-results">
-      {#each results as entry}
-        {const snippet = $derived(buildSearchSnippet(entry, query))}
+      {#each results as entry (entry.route)}
+        {const snippet = $derived(buildSearchSnippet(entry, activeQuery))}
         <li>
           <div class="search-result-heading">
-            <h2><a href={entry.href}>{entry.title}</a></h2>
+            <h2>
+              <a href={entry.href}>
+                {#each highlightSearchParts(entry.title, activeQuery) as part}{#if part.match}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}
+              </a>
+            </h2>
             {#if entry.created}<time datetime={entry.created}>{displayDate(entry.created)}</time>{/if}
           </div>
-          {#if snippet}<p>{snippet}</p>{/if}
+          {#if snippet}
+            <p>
+              {#each highlightSearchParts(snippet, activeQuery) as part}{#if part.match}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}
+            </p>
+          {/if}
           {#if entry.tags.length}
             <ul aria-label={`Tags for ${entry.title}`}>
               {#each entry.tags as tag}<li>{#if config.features.tags && entry.kind === 'post'}<a href={tagHref(tag)}>#{tag}</a>{:else}#{tag}{/if}</li>{/each}
@@ -128,6 +180,6 @@
       {/each}
     </ol>
   {:else if hasQuery && !loadingIndex && !loadError}
-    <p class="empty-state">No public notes match “{query.trim()}”.</p>
+    <p class="empty-state">No public notes match “{activeQuery.trim()}”.</p>
   {/if}
 </div>

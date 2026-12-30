@@ -1,15 +1,16 @@
 import { resolve } from '$app/paths';
-import type {
-  ArchiveGroup,
-  ContentListingEntry,
-  ContentLayout,
-  ContentOptions,
-  ContentRecord,
-  CoverImage,
-  SearchEntry,
-  ContentSort,
-  ContentSummary,
-  TagGroup
+import {
+  tagSlug,
+  type ArchiveGroup,
+  type ContentListingEntry,
+  type ContentLayout,
+  type ContentOptions,
+  type ContentRecord,
+  type CoverImage,
+  type SearchEntry,
+  type ContentSort,
+  type ContentSummary,
+  type TagGroup
 } from '#lib/content.ts';
 import { archiveMonthKey, parseSiteDate } from '#lib/date.js';
 import {
@@ -22,6 +23,7 @@ import {
 import {
   isDiscoverable,
   isMenuVisible,
+  isReservedRoute,
   isUnderscoreDraft,
   nearestExistingParentRoute,
   publicTitle,
@@ -30,9 +32,9 @@ import {
 import { buildAliasEntries } from '#lib/server/aliases.js';
 import { toListingEntry, toSearchEntries } from '#lib/server/content-projection.js';
 import { renderMarkdownDocument } from '#lib/server/markdown.js';
+import { isFeedCollection, renderRssFeed, selectFeedPosts } from '#lib/server/rss-feed.js';
 import { MOIRE_NOTES_PASSWORD } from '$app/env/private';
 import { LOCK_PASSWORD_ENV, LOCKED_SUMMARY, encryptNoteHtml } from '#lib/note-lock.js';
-import type { LockedPayload } from '#lib/note-lock.js';
 import { config } from '../../../moire.config';
 
 const markdownModules = import.meta.glob('/content/**/*.md', {
@@ -64,18 +66,8 @@ const mediaDimensionsModules = import.meta.glob('/content/.moire-media-dimension
 
 const mediaDimensions = mediaDimensionsModules['/content/.moire-media-dimensions.json'] ?? {};
 
-const RESERVED_ROUTES = new Set([
-  '/archive/',
-  '/feed.xml/',
-  '/qr/',
-  '/robots.txt/',
-  '/rss.xml/',
-  '/search/',
-  '/search.json/',
-  '/settings/',
-  '/sitemap.xml/',
-  '/tags/'
-]);
+const TITLE_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const ARCHIVE_LABEL_FORMATTER = new Intl.DateTimeFormat('en', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 type Frontmatter = Record<string, string>;
 
@@ -179,17 +171,28 @@ function parentRouteFor(route: string, kind: ContentRecord['kind']): string | nu
 
 function extractTags(body: string): { body: string; tags: string[] } {
   const tags = new Set<string>();
-  let insideFence = false;
+  let fence: { char: '`' | '~'; length: number } | null = null;
   const kept: string[] = [];
 
   for (const line of body.split(/\r?\n/)) {
-    if (/^\s*```/.test(line)) {
-      insideFence = !insideFence;
+    const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const char = fenceMatch[1][0] as '`' | '~';
+      const length = fenceMatch[1].length;
+      if (!fence) {
+        fence = { char, length };
+      } else if (
+        fence.char === char
+        && length >= fence.length
+        && /^\s*$/.test(line.slice(fenceMatch[0].length))
+      ) {
+        fence = null;
+      }
       kept.push(line);
       continue;
     }
 
-    if (!insideFence) {
+    if (!fence) {
       const withoutInlineCode = line.replace(/`[^`]*`/g, '');
       for (const match of withoutInlineCode.matchAll(/(?:^|\s)#([\p{L}\p{N}_-]+)/gu)) {
         tags.add(match[1]);
@@ -216,38 +219,15 @@ function stripMarkdown(markdown: string): string {
     .trim();
 }
 
-function searchableText(markdown: string): string {
-  return markdown
-    .replace(/^::moire-gallery\s*$[\s\S]*?^::\s*$/gm, ' ')
-    .replace(/^::moire-attachment\s*$[\s\S]*?^::\s*$/gm, ' ')
-    .replace(/```[^\r\n]*\r?\n([\s\S]*?)```/g, ' $1 ')
-    .replace(/~~~[^\r\n]*\r?\n([\s\S]*?)~~~/g, ' $1 ')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, ' $1 ')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/^\s{0,3}(?:#{1,6}|>|[-+*]|\d+[.)])\s+/gm, '')
-    .replace(/[*_~|\[\]]/g, ' ')
-    .replace(/\\([\\`*{}\[\]()#+.!_>-])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function summarize(markdown: string): string {
-  const plain = stripMarkdown(markdown);
+function summarizeFromPlain(plain: string): string {
   if (plain.length <= 160) return plain;
   return `${plain.slice(0, 157).trimEnd()}…`;
 }
 
-function countWords(markdown: string): number {
-  const plain = stripMarkdown(markdown);
+function countWordsFromPlain(plain: string): number {
   const latinWords = plain.match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g)?.length ?? 0;
   const cjkCharacters = plain.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0;
   return latinWords + cjkCharacters;
-}
-
-function tagSlug(tag: string): string {
-  return tag.normalize('NFC').trim().toLocaleLowerCase().replace(/\s+/g, '-');
 }
 
 const base = resolve('').slice(0, -1);
@@ -312,8 +292,8 @@ function resolveImageSet(
     src: candidates[0].url,
     srcset: candidates.map((candidate) => `${candidate.url} ${candidate.width}w`).join(', '),
     sizes: options?.inGallery
-      ? '(max-width: 640px) calc(100vw - 2rem), 312px'
-      : '(max-width: 720px) calc(100vw - 2rem), 640px',
+      ? '(max-width: 639px) calc(100vw - 2rem), 312px'
+      : '(max-width: 959px) calc(100vw - 2rem), 640px',
     width: dimension?.width,
     height: dimension?.height
   };
@@ -344,7 +324,7 @@ function extractPostMedia(
     const stem = stemMatch[1];
     const candidates = findResponsiveCandidates(stem);
     if (!candidates.length) continue;
-    const coverCandidates = candidates.filter((candidate) => candidate.width <= 960);
+    const coverCandidates = candidates.filter((candidate) => candidate.width <= 1280);
     const dimension = mediaDimensions[stem];
     coverImage = {
       src: candidates[0].url,
@@ -644,7 +624,7 @@ function buildRecords(): ContentRecord[] {
     const normalizedRoute = draft.route.normalize('NFC').toLocaleLowerCase();
     const existing = routes.get(normalizedRoute);
     if (existing) throw new Error(`Duplicate content route ${draft.route}: ${existing} and ${draft.sourcePath}`);
-    if (RESERVED_ROUTES.has(draft.route.toLocaleLowerCase())) {
+    if (isReservedRoute(draft.route)) {
       throw new Error(`Content route is reserved: ${draft.route}`);
     }
     routes.set(normalizedRoute, draft.sourcePath || draft.route);
@@ -667,7 +647,9 @@ function buildRecords(): ContentRecord[] {
   };
 
   return drafts.map((draft) => {
-    const wordCount = countWords(draft.body);
+    const plain = draft.body ? stripMarkdown(draft.body) : '';
+    const wordCount = countWordsFromPlain(plain);
+    const readingMinutes = Math.max(1, Math.ceil(wordCount / 220));
     const properties = effectiveFor(draft);
     const showTableOfContents = Boolean(draft.sourcePath) && booleanOption(
       properties,
@@ -675,7 +657,7 @@ function buildRecords(): ContentRecord[] {
       false,
       draft.sourcePath
     );
-    searchTextByRoute.set(draft.route, draft.locked ? '' : searchableText(draft.body));
+    searchTextByRoute.set(draft.route, draft.locked ? '' : plain);
     const renderedHtml = draft.sourcePath
       ? renderMarkdownDocument(draft.body, {
           sourcePath: draft.sourcePath,
@@ -685,7 +667,7 @@ function buildRecords(): ContentRecord[] {
           showTableOfContents
         })
       : '';
-    const postMedia = !draft.locked && draft.sourcePath
+    const postMedia = draft.sourcePath
       ? extractPostMedia(draft.body, draft.sourcePath)
       : { coverImage: null, imageCount: 0, ogImage: null };
     let html = renderedHtml;
@@ -696,7 +678,14 @@ function buildRecords(): ContentRecord[] {
       if (draft.kind !== 'post') {
         throw new Error(`Only ordinary notes can be locked: ${draft.sourcePath || draft.route}`);
       }
-      lockedMaterialsByRoute.set(draft.route, { html: renderedHtml, password: draft.password });
+      lockedMaterialsByRoute.set(draft.route, {
+        html: renderedHtml,
+        password: draft.password,
+        wordCount,
+        readingMinutes,
+        imageCount: postMedia.imageCount,
+        tags: draft.tags
+      });
       html = '';
     }
     const publicProperties = { ...properties };
@@ -711,7 +700,7 @@ function buildRecords(): ContentRecord[] {
       kind: draft.kind,
       sourcePath: draft.sourcePath || null,
       title: draft.title,
-      summary: draft.locked ? LOCKED_SUMMARY : summarize(draft.body),
+      summary: draft.locked ? LOCKED_SUMMARY : summarizeFromPlain(plain),
       html,
       created: draft.created,
       updated: draft.updated,
@@ -720,13 +709,13 @@ function buildRecords(): ContentRecord[] {
       hidden: draft.hidden,
       locked: draft.locked,
       lockedPayload: null,
-      coverImage: postMedia.coverImage,
-      imageCount: postMedia.imageCount,
-      ogImage: postMedia.ogImage,
+      coverImage: draft.locked ? null : postMedia.coverImage,
+      imageCount: draft.locked ? 0 : postMedia.imageCount,
+      ogImage: draft.locked ? null : postMedia.ogImage,
       properties: draft.locked ? {} : publicProperties,
       options: contentOptions(draft, properties),
       wordCount: draft.locked ? 0 : wordCount,
-      readingMinutes: draft.locked ? 1 : Math.max(1, Math.ceil(wordCount / 220))
+      readingMinutes: draft.locked ? 1 : readingMinutes
     };
   });
 }
@@ -749,16 +738,36 @@ function compareContent(
   right: ContentRecord | ContentSummary
 ): number {
   if (left.options.pinned !== right.options.pinned) return left.options.pinned ? -1 : 1;
-  if (sortBy === 'title') return left.title.localeCompare(right.title) || left.route.localeCompare(right.route);
-  const leftDate = sortBy === 'update' ? left.updated : left.created;
-  const rightDate = sortBy === 'update' ? right.updated : right.created;
-  return (rightDate ?? '').localeCompare(leftDate ?? '') || left.title.localeCompare(right.title);
+  if (sortBy === 'title') {
+    return TITLE_COLLATOR.compare(left.title, right.title) || TITLE_COLLATOR.compare(left.route, right.route);
+  }
+  const leftDate = (sortBy === 'update' ? left.updated : left.created) ?? '';
+  const rightDate = (sortBy === 'update' ? right.updated : right.created) ?? '';
+  if (rightDate !== leftDate) return rightDate < leftDate ? -1 : 1;
+  return TITLE_COLLATOR.compare(left.title, right.title);
 }
 
-const lockedMaterialsByRoute = new Map<string, { html: string; password: string }>();
+type LockedMaterial = {
+  html: string;
+  password: string;
+  wordCount: number;
+  readingMinutes: number;
+  imageCount: number;
+  tags: string[];
+};
+
+const lockedMaterialsByRoute = new Map<string, LockedMaterial>();
 
 const records = buildRecords();
 const recordsByRoute = new Map(records.map((record) => [record.route, record]));
+const menuVisibleRecords = records.filter((record) => record.kind !== 'home' && isMenuVisible(record));
+const visibleChildrenByParent = new Map<string, ContentRecord[]>();
+for (const record of menuVisibleRecords) {
+  if (!record.parentRoute) continue;
+  const children = visibleChildrenByParent.get(record.parentRoute) ?? [];
+  children.push(record);
+  visibleChildrenByParent.set(record.parentRoute, children);
+}
 const aliasEntries = buildAliasEntries(
   records.map((record) => {
     const aliases = aliasPropertyByRoute.get(record.route);
@@ -799,17 +808,21 @@ function buildPostNeighborsIndex(): Map<string, PostNeighbors> {
 }
 
 function buildTagGroupsIndex(posts: ContentRecord[]): TagGroup[] {
-  const groups = new Map<string, TagGroup>();
+  const groups = new Map<string, { tag: string; slug: string; entries: ContentSummary[]; seen: Set<string> }>();
   for (const record of posts) {
     for (const tag of record.tags) {
-      const key = tag.normalize('NFC').toLocaleLowerCase();
-      const group = groups.get(key) ?? { tag, slug: tagSlug(tag), entries: [] };
-      group.entries.push(asSummary(record));
-      groups.set(key, group);
+      const slug = tagSlug(tag);
+      const group = groups.get(slug) ?? { tag, slug, entries: [], seen: new Set<string>() };
+      if (!group.seen.has(record.route)) {
+        group.seen.add(record.route);
+        group.entries.push(asSummary(record));
+      }
+      groups.set(slug, group);
     }
   }
   return [...groups.values()]
-    .sort((left, right) => right.entries.length - left.entries.length || left.tag.localeCompare(right.tag));
+    .map(({ tag, slug, entries }) => ({ tag, slug, entries }))
+    .sort((left, right) => right.entries.length - left.entries.length || TITLE_COLLATOR.compare(left.tag, right.tag));
 }
 
 function buildArchiveGroupsIndex(posts: ContentRecord[]): ArchiveGroup[] {
@@ -822,12 +835,12 @@ function buildArchiveGroupsIndex(posts: ContentRecord[]): ArchiveGroup[] {
   }
 
   return [...groups.entries()]
-    .sort(([left], [right]) => right.localeCompare(left))
+    .sort(([left], [right]) => (right < left ? -1 : right > left ? 1 : 0))
     .map(([key, entries]) => ({
       key,
       label: key === 'undated'
         ? 'Undated'
-        : new Intl.DateTimeFormat('en', { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${key}-01T00:00:00Z`)),
+        : ARCHIVE_LABEL_FORMATTER.format(new Date(`${key}-01T00:00:00Z`)),
       entries
     }));
 }
@@ -839,13 +852,19 @@ const discoverablePosts = records
 const tagGroups = buildTagGroupsIndex(discoverablePosts);
 const tagGroupsBySlug = new Map(tagGroups.map((group) => [group.slug, group]));
 const archiveGroups = buildArchiveGroupsIndex(discoverablePosts);
+const footerEntries = records
+  .filter((record) => record.route !== '/' && isDiscoverable(record) && record.options.showInFooter)
+  .sort((left, right) => TITLE_COLLATOR.compare(left.title, right.title))
+  .map(asSummary);
+const rssFeedXmlCache = new Map<string, string>();
+let cachedFeedCollections: string[] | null = null;
 
 function findRecord(route: string): ContentRecord | null {
   const normalized = route === '/' ? '/' : `/${route.split('/').filter(Boolean).join('/')}/`;
   return recordsByRoute.get(normalized) ?? null;
 }
 
-export function getLockedMaterial(route: string): { html: string; password: string } | null {
+export function getLockedMaterial(route: string): LockedMaterial | null {
   return lockedMaterialsByRoute.get(route) ?? null;
 }
 
@@ -870,17 +889,20 @@ export function getRecordSummary(route: string | null): ContentSummary | null {
   return record ? asSummary(record) : null;
 }
 
-export function getSectionEntries(route: string, layout: ContentLayout = 'list'): ContentListingEntry[] {
-  const section = getRecord(route);
+export function getSectionEntries(
+  route: string,
+  layout: ContentLayout = 'list',
+  previewProps: string[] | null = null
+): ContentListingEntry[] {
+  const normalizedRoute = route === '/' ? '/' : `/${route.split('/').filter(Boolean).join('/')}/`;
+  const section = recordsByRoute.get(normalizedRoute) ?? null;
   const nested = section?.options.showNestedNotes ?? false;
-  return records
-    .filter((record) => (
-      record.kind !== 'home'
-      && isMenuVisible(record)
-      && (nested ? record.route.startsWith(route) && record.route !== route : record.parentRoute === route)
-    ))
+  const candidates = nested
+    ? menuVisibleRecords.filter((record) => record.route.startsWith(normalizedRoute) && record.route !== normalizedRoute)
+    : [...(visibleChildrenByParent.get(normalizedRoute) ?? [])];
+  return candidates
     .sort((left, right) => compareContent(section?.options.sortBy ?? 'create', left, right))
-    .map((record) => toListingEntry(record, layout) as ContentListingEntry);
+    .map((record) => toListingEntry(record, layout, previewProps) as ContentListingEntry);
 }
 
 export function getSearchEntries(): SearchEntry[] {
@@ -905,17 +927,68 @@ export function getPosts(): ContentRecord[] {
   return discoverablePosts;
 }
 
+export function getFeedCollections(): string[] {
+  if (cachedFeedCollections) return cachedFeedCollections;
+  cachedFeedCollections = records
+    .filter((record) => isFeedCollection(record))
+    .sort((left, right) => TITLE_COLLATOR.compare(left.route, right.route))
+    .map((collection) => {
+      for (const endpoint of ['feed.xml', 'rss.xml']) {
+        const collision = recordsByRoute.get(`${collection.route}${endpoint}/`);
+        if (collision) {
+          throw new Error(
+            `Content route ${collision.route} conflicts with the generated Collection ${endpoint} endpoint`
+          );
+        }
+      }
+      return collection.route.split('/').filter(Boolean).join('/');
+    });
+  return cachedFeedCollections;
+}
+
+export function getRssFeedXml(collection = '/'): string {
+  const normalized = !collection || collection === '/'
+    ? '/'
+    : `/${collection.split('/').filter(Boolean).join('/')}/`;
+  const cached = rssFeedXmlCache.get(normalized);
+  if (cached !== undefined) return cached;
+
+  let xml: string;
+  if (normalized === '/') {
+    xml = renderRssFeed({
+      siteUrl: config.url,
+      channelTitle: config.title,
+      channelRoute: '/',
+      description: config.description,
+      language: config.lang || 'en',
+      posts: selectFeedPosts(discoverablePosts)
+    });
+  } else {
+    const record = recordsByRoute.get(normalized);
+    if (!record || !isFeedCollection(record)) {
+      throw new Error(`Public Collection feed not found: ${normalized}`);
+    }
+    xml = renderRssFeed({
+      siteUrl: config.url,
+      channelTitle: `${record.title} — ${config.title}`,
+      channelRoute: normalized,
+      description: record.summary || config.description,
+      language: config.lang || 'en',
+      posts: selectFeedPosts(discoverablePosts, normalized, record.options.showNestedNotes)
+    });
+  }
+  rssFeedXmlCache.set(normalized, xml);
+  return xml;
+}
+
 export function getFooterEntries(): ContentSummary[] {
-  return records
-    .filter((record) => record.route !== '/' && isDiscoverable(record) && record.options.showInFooter)
-    .sort((left, right) => left.title.localeCompare(right.title))
-    .map(asSummary);
+  return footerEntries;
 }
 
 export function getConfigurationRecords(): ContentSummary[] {
   return records
     .filter((record) => !record.hidden)
-    .sort((left, right) => left.route.localeCompare(right.route))
+    .sort((left, right) => TITLE_COLLATOR.compare(left.route, right.route))
     .map(asSummary);
 }
 

@@ -1,9 +1,15 @@
+<script lang="ts" module>
+  import { LOCKED_SUMMARY, decryptNoteEnvelope } from '#lib/note-lock.js';
+
+  type UnlockedEnvelope = Awaited<ReturnType<typeof decryptNoteEnvelope>>;
+  const unlockedCache = new Map<string, UnlockedEnvelope>();
+</script>
+
 <script lang="ts">
   import { resolve } from '$app/paths';
-  import type { ContentListingEntry, ContentRecord, ContentSummary } from '#lib/content.ts';
+  import { tagSlug, type ContentListingEntry, type ContentRecord, type ContentRouteLink, type ContentSummary } from '#lib/content.ts';
   import { formatDisplayDate } from '#lib/date.js';
   import { absoluteFeedUrl, feedDiscovery } from '#lib/feed-policy.js';
-  import { LOCKED_SUMMARY, decryptNote } from '#lib/note-lock.js';
   import { config } from '../../../../moire.config';
   import SectionListing from './SectionListing.svelte';
 
@@ -17,26 +23,34 @@
     record: ContentRecord;
     entries?: ContentListingEntry[];
     folder?: ContentSummary | null;
-    previous?: ContentSummary | null;
-    next?: ContentSummary | null;
+    previous?: ContentSummary | ContentRouteLink | null;
+    next?: ContentSummary | ContentRouteLink | null;
   } = $props();
 
   const base = resolve('').slice(0, -1);
   const href = (route: string) => `${base}${route}` || '/';
   const canonical = $derived(absoluteFeedUrl(config.url, record.route));
   const displayTitle = $derived(record.kind === 'home' ? config.title : record.title);
+  const cacheKey = $derived(`${record.route}:${record.lockedPayload?.data.slice(0, 24) ?? ''}`);
   let password = $state('');
   let busy = $state(false);
   let unlockError = $state('');
-  let unlockedHtml = $state<string | null>(null);
+  let unlocked = $state<UnlockedEnvelope | null>(null);
   let passwordInput: HTMLInputElement | null = $state(null);
 
+  const unlockedHtml = $derived(unlocked?.html ?? null);
+  const displayWordCount = $derived(unlocked?.wordCount ?? record.wordCount);
+  const displayReadingMinutes = $derived(unlocked?.readingMinutes ?? record.readingMinutes);
+  const displayImageCount = $derived(unlocked?.imageCount ?? record.imageCount ?? 0);
+  const displayTags = $derived(unlocked?.tags ?? record.tags);
+
   $effect(() => {
+    const key = cacheKey;
     record.route;
     password = '';
     busy = false;
     unlockError = '';
-    unlockedHtml = null;
+    unlocked = record.locked && typeof window !== 'undefined' ? (unlockedCache.get(key) ?? null) : null;
   });
 
   const readPassword = () => {
@@ -75,18 +89,30 @@
       return;
     }
 
+    const requestRoute = record.route;
+    const requestKey = cacheKey;
     password = candidate;
     busy = true;
     unlockError = '';
     try {
-      unlockedHtml = await decryptNote(record.lockedPayload, candidate);
+      const envelope = await decryptNoteEnvelope(record.lockedPayload, candidate);
+      if (typeof window !== 'undefined' && requestKey) {
+        unlockedCache.set(requestKey, envelope);
+      }
+      if (record.route === requestRoute && cacheKey === requestKey) {
+        unlocked = envelope;
+      }
     } catch (error) {
       console.error('note unlock failed', error);
-      unlockError = 'Wrong password. Try again.';
-      passwordInput?.focus();
-      passwordInput?.select();
+      if (record.route === requestRoute && cacheKey === requestKey) {
+        unlockError = 'Wrong password. Try again.';
+        passwordInput?.focus();
+        passwordInput?.select();
+      }
     } finally {
-      busy = false;
+      if (record.route === requestRoute && cacheKey === requestKey) {
+        busy = false;
+      }
     }
   };
 
@@ -122,10 +148,10 @@
   <a class="folder-name" href={href(folder.route)}>{folder.title}</a>
 {/if}
 
-{#if record.kind === 'post' && !record.hidden && record.tags.length}
+{#if config.features.tags && record.kind === 'post' && !record.hidden && displayTags.length}
   <nav class="post-tags" aria-label="Tags">
-    {#each record.tags as tag}
-      <a href={href(`/tags/${encodeURIComponent(tag.toLocaleLowerCase().replace(/\s+/g, '-'))}/`)}>#{tag}</a>
+    {#each displayTags as tag}
+      <a href={href(`/tags/${encodeURIComponent(tagSlug(tag))}/`)}>#{tag}</a>
     {/each}
   </nav>
 {/if}
@@ -177,11 +203,11 @@
     {#if record.created}
       <div><dt>Date</dt><dd>{displayDate(record.created)}</dd></div>
     {/if}
-    {#if record.wordCount > 0}
-      <div><dt>Words</dt><dd>{record.wordCount}</dd></div>
-      <div><dt>Time to read</dt><dd>{record.readingMinutes} min</dd></div>
-    {:else if (record.imageCount ?? 0) > 0}
-      <div><dt>Photos</dt><dd>{record.imageCount}</dd></div>
+    {#if displayWordCount > 0}
+      <div><dt>Words</dt><dd>{displayWordCount}</dd></div>
+      <div><dt>Time to read</dt><dd>{displayReadingMinutes} min</dd></div>
+    {:else if displayImageCount > 0}
+      <div><dt>Photos</dt><dd>{displayImageCount}</dd></div>
     {/if}
     </dl>
   {/if}

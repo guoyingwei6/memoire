@@ -27,16 +27,27 @@ export const load: PageServerLoad = async ({ params }) => {
   if (record.locked) {
     const material = getLockedMaterial(record.route);
     if (!material) error(500, 'Locked note is missing encrypted content');
-    const lockedPayload = await encryptNoteHtml(material.html, material.password);
+    const envelope = JSON.stringify({
+      html: material.html,
+      wordCount: material.wordCount,
+      readingMinutes: material.readingMinutes,
+      imageCount: material.imageCount,
+      tags: material.tags
+    });
+    const lockedPayload = await encryptNoteHtml(envelope, material.password, {
+      deterministicSeed: record.route
+    });
     record = { ...record, html: '', lockedPayload };
   }
 
+  const neighbors = getPostNeighbors(record);
   return {
     record: { ...record, sourcePath: null },
     entries: record.kind === 'section' && record.options.showChildren
-      ? getSectionEntries(record.route, record.options.layout)
+      ? getSectionEntries(record.route, record.options.layout, record.options.previewProps)
       : [],
     folder: getRecordSummary(record.parentRoute),
-    ...getPostNeighbors(record)
+    previous: neighbors.previous ? { route: neighbors.previous.route, title: neighbors.previous.title } : null,
+    next: neighbors.next ? { route: neighbors.next.route, title: neighbors.next.title } : null
   };
 };

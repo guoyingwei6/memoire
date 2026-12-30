@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const args = parseArgs(process.argv.slice(2));
@@ -27,6 +27,7 @@ function run(command, commandArgs, options = {}) {
   const result = spawnSync(command, commandArgs, {
     encoding: 'utf8',
     stdio: options.capture ? 'pipe' : 'inherit',
+    timeout: options.timeout ?? 30_000,
     env: {
       ...process.env,
       MEMOIRE_NOTES_INTERVAL: String(interval),
@@ -82,7 +83,7 @@ console.log(`interval: ${interval} seconds`);
 console.log(`worktree: ${repoRoot}`);
 
 if (!skipInstall) {
-  run('pnpm', ['install']);
+  run('pnpm', ['install'], { timeout: 180_000 });
 }
 
 if (!skipExport) {
@@ -92,14 +93,15 @@ if (!skipExport) {
     rootFolder,
     '--out',
     'notes-export/public-notes.json'
-  ]);
+  ], { timeout: 120_000 });
 }
 
 if (!skipAgent) {
-  run('node', ['scripts/notes/manage-launchagent.mjs', 'install']);
+  mkdirSync(resolve(repoRoot, 'logs'), { recursive: true });
+  run('node', ['scripts/notes/manage-launchagent.mjs', 'install'], { timeout: 30_000 });
 }
 
-run('node', ['scripts/notes/manage-launchagent.mjs', 'status']);
+run('node', ['scripts/notes/manage-launchagent.mjs', 'status'], { timeout: 30_000 });
 
 console.log('');
 console.log('Setup finished.');

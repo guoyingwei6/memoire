@@ -79,3 +79,18 @@ export type TagGroup = {
   slug: string;
   entries: ContentSummary[];
 };
+
+export type ContentRouteLink = {
+  route: string;
+  title: string;
+};
+
+export function tagSlug(tag: string): string {
+  return tag
+    .normalize('NFC')
+    .trim()
+    .toLocaleLowerCase()
+    .replace(/[\/\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '') || 'tag';
+}

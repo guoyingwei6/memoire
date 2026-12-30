@@ -161,6 +161,23 @@
     return out;
   }
 
+  function decodeMetaRecords(b64) {
+    var text = base64ToUtf8(b64);
+    if (!text) return [];
+    var trimmed = text.replace(/^(?:\r?\n)+/, '');
+    if (!trimmed) return [];
+    if (trimmed.charAt(0) === '\u241e') {
+      return trimmed.slice(1).split(/\r?\n\u241e/).filter(function (rec) { return rec.length > 0; });
+    }
+    if (trimmed.charAt(0) === '\u001e') {
+      return trimmed.slice(1).split(/\r?\n\u001e/).filter(function (rec) { return rec.length > 0; });
+    }
+    if (trimmed.indexOf('\u001e') !== -1) {
+      return trimmed.split('\u001e').filter(function (rec) { return rec.length > 0; });
+    }
+    return trimmed.split(/\r?\n/).filter(function (rec) { return rec.length > 0; });
+  }
+
   function decodeBlobJson(sha, respB64, label) {
     if (!sha) return null;
     var raw = base64ToUtf8(respB64);
@@ -226,20 +243,37 @@
     return String(value || '').replace(/<[^>]+>/g, '');
   }
 
+  var NAMED_ENTITIES = {
+    nbsp: ' ',
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'"
+  };
+
+  function safeFromCodePoint(cp) {
+    if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff) return '';
+    return String.fromCodePoint(cp);
+  }
+
   function decodeEntities(value) {
-    return String(value || '')
-      .replace(/&nbsp;?/gi, ' ')
-      .replace(/&amp;?/gi, '&')
-      .replace(/&lt;?/gi, '<')
-      .replace(/&gt;?/gi, '>')
-      .replace(/&quot;?/gi, '"')
-      .replace(/&#39;?|&apos;?/gi, "'")
-      .replace(/&#(\d+);/g, function (_, code) {
-        return String.fromCodePoint(Number(code));
-      })
-      .replace(/&#x([\da-f]+);/gi, function (_, code) {
-        return String.fromCodePoint(parseInt(code, 16));
-      });
+    return String(value || '').replace(
+      /&(nbsp|amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi,
+      function (full, entity) {
+        var lower = entity.toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, lower)) {
+          return NAMED_ENTITIES[lower];
+        }
+        if (lower.charAt(1) === 'x') {
+          return safeFromCodePoint(parseInt(lower.slice(2), 16));
+        }
+        if (lower.charAt(0) === '#') {
+          return safeFromCodePoint(Number(lower.slice(1)));
+        }
+        return full;
+      }
+    );
   }
 
   function inlineText(html) {
@@ -258,6 +292,17 @@
       throw new Error('Invalid ISO timestamp: ' + raw);
     }
     return parsed.toISOString();
+  }
+
+  function toEpochSeconds(isoStr) {
+    return Math.floor(Date.parse(isoStr) / 1000);
+  }
+
+  function sameTimestampSecond(isoA, isoB) {
+    var secA = toEpochSeconds(isoA);
+    var secB = toEpochSeconds(isoB);
+    if (!Number.isFinite(secA) || !Number.isFinite(secB)) return false;
+    return secA === secB;
   }
 
   function parsePinned(raw) {
@@ -348,7 +393,14 @@
         if (/\/{2,}/.test(url) || url.indexOf('\\') !== -1 || /[\s?#]/.test(url)) continue;
         var segments = url.split('/').filter(Boolean);
         if (!segments.length || segments.some(function (seg) { return seg === '.' || seg === '..'; })) continue;
-        var firstKey = assertSafeSectionKey(normalizeFolderKey(segments[0]), segments[0]);
+        var firstSeg = segments[0];
+        try {
+          firstSeg = decodeURIComponent(firstSeg);
+        } catch (_err) {
+          // Keep raw segment when percent-encoding is malformed.
+        }
+        if (!firstSeg || firstSeg === '.' || firstSeg === '..' || firstSeg.indexOf('/') !== -1 || firstSeg.indexOf('\\') !== -1) continue;
+        var firstKey = assertSafeSectionKey(normalizeFolderKey(firstSeg), firstSeg);
         if (RESERVED_SECTION_SLUGS[firstKey]) continue;
         if (!allowed[firstKey]) {
           allowed[firstKey] = true;
@@ -390,7 +442,7 @@
       for (var r = 1; r < rows.length; r += 1) {
         if (rows[r].length !== rows[0].length) break;
         if (normalizeHeaderKey(plainCell(rows[r][nameIndex])) === 'slug') {
-          var val = inlineText(rows[r][valueIndex]);
+          var val = inlineText(rows[r][valueIndex]).normalize('NFC');
           if (isValidCustomSlug(val)) return val;
         }
       }
@@ -430,7 +482,7 @@
               var rowCells = splitPipeRow(lines[i]);
               if (rowCells.length !== hdrCells.length) break;
               if (normalizeHeaderKey(plainCell(rowCells[nIdx])) === 'slug') {
-                var mdVal = String(rowCells[vIdx] || '').trim();
+                var mdVal = String(rowCells[vIdx] || '').trim().normalize('NFC');
                 if (isValidCustomSlug(mdVal)) return mdVal;
               }
               i += 1;
@@ -493,8 +545,8 @@
         .replace(/<br\s*\/?>/gi, ' ')
         .replace(/<[^>]+>/g, '')
     )
-      .replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
-      .replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
+      .replace(/!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))+\)/g, '$1')
       .trim()
       .replace(/^(?:\*\*|__|`)(.*)(?:\*\*|__|`)$/, '$1')
       .replace(/^[*_`]+|[*_`]+$/g, '')
@@ -817,7 +869,7 @@
     } catch (_err) {
       return false;
     }
-    if (prevMod !== cur.modifiedIso) return false;
+    if (!sameTimestampSecond(prevMod, cur.modifiedIso)) return false;
     if (String(prev.name || '') !== cur.name) return false;
     if (Boolean(prev.pinned) !== Boolean(cur.pinned)) return false;
     if (!sameTags(prev.tags, cur.tags)) return false;
@@ -962,7 +1014,42 @@
   }
 
   function parseMetaLine(line) {
-    var parts = line.split('|');
+    var rec = String(line || '');
+    if (rec.charAt(0) === '\u241e' || rec.charAt(0) === '\u001e') {
+      rec = rec.slice(1);
+    }
+    var isCompactUs = rec.indexOf('\u241f') !== -1;
+    var isRawUs = !isCompactUs && rec.indexOf('\u001f') !== -1;
+    if (isCompactUs || isRawUs) {
+      var sep = isCompactUs ? '\u241f' : '\u001f';
+      var cp = rec.split(sep);
+      if (cp.length !== 7) {
+        throw new Error('Invalid compact note metadata row field count: ' + cp.length);
+      }
+      var cIdx = Number(cp[0]);
+      if (!Number.isInteger(cIdx) || cIdx < 1) {
+        throw new Error('Invalid note RepeatIndex: ' + cp[0]);
+      }
+      var cName = String(cp[1] || '').trim();
+      var cFolder = String(cp[2] || '').trim();
+      var cCreatedIso = toUtcIso(cp[3]);
+      var cModifiedIso = toUtcIso(cp[4]);
+      var cPinned = parsePinned(cp[5]);
+      var cTags = parseTags(cp[6]);
+      return {
+        idx: cIdx,
+        name: cName,
+        nameB64: utf8ToBase64(cName),
+        folder: cFolder,
+        createdIso: cCreatedIso,
+        modifiedIso: cModifiedIso,
+        pinned: cPinned,
+        tags: cTags,
+        tagsB64: utf8ToBase64(cTags.join('\n'))
+      };
+    }
+
+    var parts = rec.split('|');
     if (parts.length !== 7) {
       throw new Error('Invalid note metadata row field count: ' + parts.length);
     }
@@ -1000,7 +1087,7 @@
     var allowInfo = extractAllowedSections(rootIndexHtml);
     var allowed = allowInfo.allowed;
 
-    var rootMetaLines = decodeLines(input.rootIndexMetaB64);
+    var rootMetaLines = decodeMetaRecords(input.rootIndexMetaB64);
     if (rootMetaLines.length !== 1) {
       throw new Error('Expected exactly 1 root index metadata row, got ' + rootMetaLines.length);
     }
@@ -1012,7 +1099,7 @@
       throw new Error('Root index note folder mismatch: expected "' + rootFolderName + '", got "' + rootCur.folder + '"');
     }
 
-    var allLines = decodeLines(input.allNotesMetaB64);
+    var allLines = decodeMetaRecords(input.allNotesMetaB64);
     var folderNameByKey = Object.create(null);
     var notesBySectionKey = Object.create(null);
 
@@ -1046,9 +1133,13 @@
       var secNotes = notesBySectionKey[sKey];
       if (!secNotes.length) continue;
       secNotes.sort(function (a, b) {
-        if (a.createdIso !== b.createdIso) return a.createdIso < b.createdIso ? -1 : 1;
+        var aC = toEpochSeconds(a.createdIso);
+        var bC = toEpochSeconds(b.createdIso);
+        if (aC !== bC) return aC < bC ? -1 : 1;
         if (a.name !== b.name) return a.name < b.name ? -1 : 1;
-        if (a.modifiedIso !== b.modifiedIso) return a.modifiedIso < b.modifiedIso ? -1 : 1;
+        var aM = toEpochSeconds(a.modifiedIso);
+        var bM = toEpochSeconds(b.modifiedIso);
+        if (aM !== bM) return aM < bM ? -1 : 1;
         return a.idx - b.idx;
       });
       var noteRows = [];
@@ -1056,8 +1147,8 @@
         var nItem = secNotes[nri];
         noteRows.push([
           nItem.name,
-          nItem.createdIso,
-          nItem.modifiedIso,
+          toEpochSeconds(nItem.createdIso),
+          toEpochSeconds(nItem.modifiedIso),
           nItem.pinned ? 1 : 0,
           nItem.tags.slice().sort()
         ]);
@@ -1082,8 +1173,8 @@
       root: {
         name: rootCur.name,
         folder: rootCur.folder,
-        createdIso: rootCur.createdIso,
-        modifiedIso: rootCur.modifiedIso,
+        createdSec: toEpochSeconds(rootCur.createdIso),
+        modifiedSec: toEpochSeconds(rootCur.modifiedIso),
         pinned: rootCur.pinned ? 1 : 0,
         tags: rootCur.tags.slice().sort(),
         htmlB64: String(input.rootIndexHtmlB64 || ''),
@@ -1118,7 +1209,7 @@
     var allowInfo = extractAllowedSections(rootIndexHtml);
     var allowed = allowInfo.allowed;
 
-    var rootMetaLines = decodeLines(input.rootIndexMetaB64);
+    var rootMetaLines = decodeMetaRecords(input.rootIndexMetaB64);
     if (rootMetaLines.length !== 1) {
       throw new Error('Expected exactly 1 root index metadata row, got ' + rootMetaLines.length);
     }
@@ -1130,7 +1221,7 @@
       throw new Error('Root index note folder mismatch: expected "' + rootFolderName + '", got "' + rootCur.folder + '"');
     }
 
-    var allLines = decodeLines(input.allNotesMetaB64);
+    var allLines = decodeMetaRecords(input.allNotesMetaB64);
     var folderNameByKey = Object.create(null);
     var notesBySectionKey = Object.create(null);
 
@@ -1187,12 +1278,13 @@
           } catch (_e) {
             continue;
           }
+          var pCreatedSec = String(toEpochSeconds(pCreated));
           var rec = { sectionKey: sKey, sectionName: sec.name, noteIdx: pn, note: pNote };
-          var tripleKey = sKey + '\x1f' + pCreated + '\x1f' + String(pNote.name || '');
+          var tripleKey = sKey + '\x1f' + pCreatedSec + '\x1f' + String(pNote.name || '');
           prevTripleCount[tripleKey] = (prevTripleCount[tripleKey] || 0) + 1;
           if (!prevTripleMap[tripleKey]) prevTripleMap[tripleKey] = rec;
-          if (!prevCreatedMap[pCreated]) prevCreatedMap[pCreated] = [];
-          prevCreatedMap[pCreated].push(rec);
+          if (!prevCreatedMap[pCreatedSec]) prevCreatedMap[pCreatedSec] = [];
+          prevCreatedMap[pCreatedSec].push(rec);
         }
         if (visibleInPrev > 0) {
           prevKnownSections[sKey] = true;
@@ -1221,10 +1313,10 @@
       normalizeFolderKey(prevSnapshot.root.name || '') !== rootFolderKey ||
       !prevRootNote ||
       !prevRootCreatedIso ||
-      prevRootCreatedIso !== rootCur.createdIso;
+      !sameTimestampSecond(prevRootCreatedIso, rootCur.createdIso);
     if (!isStarterOrForeignRoot && prevRootNote && prevRootNote.modified) {
       var prevRootModIso = toUtcIso(prevRootNote.modified);
-      if (Date.parse(rootCur.modifiedIso) < Date.parse(prevRootModIso)) {
+      if (toEpochSeconds(rootCur.modifiedIso) < toEpochSeconds(prevRootModIso)) {
         throw new Error('Local root index note "' + rootCur.name + '" modified time (' + rootCur.modifiedIso + ') is older than remote (' + prevRootModIso + '). Wait for iCloud sync to finish and retry.');
       }
     }
@@ -1268,18 +1360,20 @@
       return folderNameByKey[a].localeCompare(folderNameByKey[b]);
     });
 
-    // Pass 1: exact (sectionKey, createdIso, name) match
+    // Pass 1: exact (sectionKey, createdSec, name) match
     var flatCur = [];
     for (var sk = 0; sk < sectionKeys.length; sk += 1) {
       var curKey = sectionKeys[sk];
       var secNotes = notesBySectionKey[curKey];
       secNotes.sort(function (a, b) {
-        if (a.modifiedIso !== b.modifiedIso) return a.modifiedIso < b.modifiedIso ? 1 : -1;
+        var aM = toEpochSeconds(a.modifiedIso);
+        var bM = toEpochSeconds(b.modifiedIso);
+        if (aM !== bM) return aM < bM ? 1 : -1;
         return a.name.localeCompare(b.name);
       });
       for (var ni = 0; ni < secNotes.length; ni += 1) {
         var curNote = secNotes[ni];
-        var tKey = curKey + '\x1f' + curNote.createdIso + '\x1f' + curNote.name;
+        var tKey = curKey + '\x1f' + String(toEpochSeconds(curNote.createdIso)) + '\x1f' + curNote.name;
         var matched = null;
         if (prevTripleCount[tKey] === 1 && !usedPrevKeys[prevUid(prevTripleMap[tKey])]) {
           matched = prevTripleMap[tKey];
@@ -1295,20 +1389,20 @@
       }
     }
 
-    // Pass 2: unique createdIso match (tracks renames & section moves)
+    // Pass 2: unique createdSec match (tracks renames & section moves)
     var unmatchedCreatedCount = Object.create(null);
     for (var fc = 0; fc < flatCur.length; fc += 1) {
       if (!flatCur[fc].matched) {
-        var cIso = flatCur[fc].cur.createdIso;
-        unmatchedCreatedCount[cIso] = (unmatchedCreatedCount[cIso] || 0) + 1;
+        var cSec = String(toEpochSeconds(flatCur[fc].cur.createdIso));
+        unmatchedCreatedCount[cSec] = (unmatchedCreatedCount[cSec] || 0) + 1;
       }
     }
     for (var fc2 = 0; fc2 < flatCur.length; fc2 += 1) {
       var item = flatCur[fc2];
       if (item.matched) continue;
-      var iso = item.cur.createdIso;
-      if (unmatchedCreatedCount[iso] !== 1) continue;
-      var candidates = (prevCreatedMap[iso] || []).filter(function (rec) {
+      var secKey = String(toEpochSeconds(item.cur.createdIso));
+      if (unmatchedCreatedCount[secKey] !== 1) continue;
+      var candidates = (prevCreatedMap[secKey] || []).filter(function (rec) {
         return !usedPrevKeys[prevUid(rec)];
       });
       if (candidates.length === 1) {
@@ -1339,7 +1433,7 @@
       var prevNote = entry.matched ? entry.matched.note : null;
       if (prevNote && prevNote.modified) {
         var prevModIso = toUtcIso(prevNote.modified);
-        if (Date.parse(entry.cur.modifiedIso) < Date.parse(prevModIso)) {
+        if (toEpochSeconds(entry.cur.modifiedIso) < toEpochSeconds(prevModIso)) {
           throw new Error('Local note "' + entry.cur.name + '" modified time (' + entry.cur.modifiedIso + ') is older than remote (' + prevModIso + '). Wait for iCloud sync to finish and retry.');
         }
       }
@@ -1517,6 +1611,11 @@
     var prevRoutes = state.prevRoutes || { version: 1, notes: {} };
     var remoteMedia = state.remoteMedia || {};
     var remoteAttachments = state.remoteAttachments || {};
+    if (input.treeIndexB64) {
+      var freshTreeIndex = JSON.parse(base64ToUtf8(input.treeIndexB64));
+      if (freshTreeIndex && freshTreeIndex.remoteMedia) remoteMedia = freshTreeIndex.remoteMedia;
+      if (freshTreeIndex && freshTreeIndex.remoteAttachments) remoteAttachments = freshTreeIndex.remoteAttachments;
+    }
 
     var prevRootNote = prevSnapshot && prevSnapshot.root && Array.isArray(prevSnapshot.root.notes)
       ? prevSnapshot.root.notes[0] || null
@@ -1621,8 +1720,12 @@
         }
         var reusedCopy = JSON.parse(JSON.stringify(prev));
         reusedCopy.name = planItem.name;
-        reusedCopy.created = planItem.createdIso;
-        reusedCopy.modified = planItem.modifiedIso;
+        if (!prev.created || !sameTimestampSecond(prev.created, planItem.createdIso)) {
+          reusedCopy.created = planItem.createdIso;
+        }
+        if (!prev.modified || !sameTimestampSecond(prev.modified, planItem.modifiedIso)) {
+          reusedCopy.modified = planItem.modifiedIso;
+        }
         if (planItem.pinned) {
           reusedCopy.pinned = true;
         } else {
@@ -1861,12 +1964,14 @@
       !state.noteRoutesSha ||
       canonicalRoutesJson(prevRoutes) !== canonicalRoutesJson(nextRoutes);
 
+    var publicNotesJsonB64 = '';
     if (snapshotChanged) {
+      publicNotesJsonB64 = utf8ToBase64(JSON.stringify(nextSnapshot));
       treeEntries.push({
         path: 'notes-export/public-notes.json',
         mode: '100644',
         type: 'blob',
-        content: JSON.stringify(nextSnapshot)
+        sha: '__MOIRE_PUBLIC_NOTES_BLOB_SHA__'
       });
     }
     if (routesChanged) {
@@ -1928,6 +2033,7 @@
       noopFlag: '0',
       summary: summary,
       commitMessage: commitMessage,
+      publicNotesJsonB64: publicNotesJsonB64,
       commitTemplateJson: commitTemplateJson,
       treePayloadJson: JSON.stringify({
         base_tree: baseTreeSha,

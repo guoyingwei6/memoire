@@ -18,6 +18,7 @@ export function isSafeLinkHref(href) {
 
   const candidate = href.trim();
   if (!candidate) return true;
+  if (candidate.startsWith('//') || candidate.startsWith('/\\') || candidate.startsWith('\\')) return false;
 
   // `#` is deliberately not a boundary here because it also appears inside
   // numeric HTML entities such as `&#x61;`.

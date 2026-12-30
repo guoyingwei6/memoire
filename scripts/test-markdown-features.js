@@ -222,4 +222,68 @@ assert.match(escapedToc, /href="#safe&quot; onclick=&quot;bad"/);
 assert.match(escapedToc, /&lt;unsafe&gt;/);
 assert.doesNotMatch(escapedToc, /<unsafe>/);
 
+const shellTokens = render(`
+\`\`\`sh
+echo 'it is 42' && echo don't # comment with -flag and 99
+\`\`\`
+`);
+assert.match(shellTokens, /<div class="code-block"><button class="code-copy" type="button" aria-label="Copy code">Copy<\/button><pre><code>/, 'code blocks should include copy wrapper');
+assert.doesNotMatch(shellTokens, /&#<span class="code-number">39<\/span>;|&#39;<span/, 'HTML entity digits from single quotes must never be wrapped as code-number');
+assert.match(shellTokens, /<span class="code-comment"># comment with -flag and 99<\/span>/, 'comments must not contain inner flag/number spans');
+
+const responsiveImages = render(`
+![Hero](hero.jpg)
+
+::moire-gallery
+![G1](g1.jpg)
+![G2](g2.jpg)
+![G3](g3.jpg)
+::
+`, {
+  resolveImageSet: (href) => ({
+    href: `/assets/${href}`,
+    src: `/assets/${href}-640.webp`,
+    srcset: `/assets/${href}-640.webp 640w`,
+    sizes: '(max-width: 959px) calc(100vw - 2rem), 640px',
+    width: 1200,
+    height: 800
+  })
+});
+assert.match(responsiveImages, /alt="Hero" width="1200" height="800" loading="eager" decoding="async" fetchpriority="high"/, 'primary responsive image must be eager with fetchpriority=high');
+assert.equal((responsiveImages.match(/fetchpriority="high"/g) ?? []).length, 1, 'only the first eager image should have fetchpriority=high');
+assert.match(responsiveImages, /alt="G1" width="1200" height="800" loading="eager" decoding="async"/);
+assert.match(responsiveImages, /alt="G2" width="1200" height="800" loading="eager" decoding="async"/);
+assert.match(responsiveImages, /alt="G3" width="1200" height="800" loading="lazy" decoding="async"/);
+
+const galleryFirst = render(`
+::moire-gallery
+![G1](g1.jpg)
+![G2](g2.jpg)
+![G3](g3.jpg)
+::
+`, {
+  resolveImageSet: (href) => ({
+    href: `/assets/${href}`,
+    src: `/assets/${href}-640.webp`,
+    srcset: `/assets/${href}-640.webp 640w`,
+    sizes: '(max-width: 639px) calc(100vw - 2rem), 312px',
+    width: 800,
+    height: 600
+  })
+});
+assert.match(galleryFirst, /alt="G1" width="800" height="600" loading="eager" decoding="async" fetchpriority="high"/);
+assert.match(galleryFirst, /alt="G2" width="800" height="600" loading="eager" decoding="async">/);
+assert.match(galleryFirst, /alt="G3" width="800" height="600" loading="lazy" decoding="async">/);
+
+const googleSearch = render('[https://www.google.com/search?q=memoire](https://www.google.com/search?q=memoire)');
+assert.doesNotMatch(googleSearch, /link-embed-google-map/, 'non-Maps Google URLs must not render as map cards');
+const gooGlNonMap = render('[https://goo.gl/abc123](https://goo.gl/abc123)');
+assert.doesNotMatch(gooGlNonMap, /link-embed-google-map/, 'non-Maps goo.gl URLs must not render as map cards');
+const mapsAppShort = render('[https://maps.app.goo.gl/abc123](https://maps.app.goo.gl/abc123)');
+assert.match(mapsAppShort, /link-embed-google-map/, 'maps.app.goo.gl links must render as Google Maps cards');
+
+const mixedEmbed = render('Before line\n[https://youtu.be/dQw4w9WgXcQ](https://youtu.be/dQw4w9WgXcQ)\nAfter line');
+assert.doesNotMatch(mixedEmbed, /<p>(?:(?!<\/p>)[\s\S])*?<div class="link-embed/, 'mixed paragraphs must split embed divs out of <p>');
+assert.match(mixedEmbed, /<p>Before line<\/p>\s*<div class="link-embed link-embed-youtube">[\s\S]*?<\/div>\s*<p>After line<\/p>/);
+
 console.log('Markdown TOC and footnote tests passed.');
