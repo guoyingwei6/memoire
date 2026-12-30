@@ -41,7 +41,7 @@ needs to be edited by the author.
 
 The manifest contains no note body, credential or raw private Notes identifier.
 The `root` is exactly one lowercase SHA-256 digest of
-`root.id || root.name || 'moire-public-root'`, never the raw value itself.
+`normalizeFolderKey(root.name) || root.id || 'moire-public-root'`, never the raw value itself.
 Paths are relative to `content/`. They must be Unicode-normalized, unique even
 under case folding, and must not contain an absolute prefix, empty segment,
 `.`/`..`, backslash, query, fragment or control character. The manifest cannot
@@ -83,11 +83,13 @@ The two layers have distinct responsibilities:
 
 The build-time manifest step deliberately stops here and does not delete any
 repository content on its own. Note that `pnpm run notes:prepare` passes
-`--clean true` to `build-content-from-export.mjs`, which reads the previous
-manifest first and then cleans previously generated non-hidden `content/`
-subdirectories (excluding `responsive-media`) plus orphaned
+`--clean true` to `build-content-from-export.mjs`, which builds a fresh
+manifest (`previousManifest = null`) while reading any existing manifest's
+markdown entries so only `content/index.md`, active section directories,
+previously managed markdown files, unreferenced `content/media/*` files
+(incrementally synced by `size` + `mtime`), and orphaned
 `content/responsive-media/*.webp` derivatives absent from `notes-export/media/`
-before regenerating `content/**`.
+are pruned.
 
 If manifest-driven cleanup is enabled later, it must use this order:
 

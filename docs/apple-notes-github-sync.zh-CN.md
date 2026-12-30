@@ -91,7 +91,7 @@ Memoire
 
 ### 非图片附件
 
-- `Memoire-Sync` 扩展了已知非图片扩展名列表（`@isKnownFileExt`），避免 `.md`、`.json`、`.yaml`、`.xml`、`.html`、`.rtf`、`.svg`、源码与压缩包等误走 `getImages(att)` 图片探测逻辑。
+- 常见非图片扩展名（`@isKnownFileExt`，含 `.md`、`.json`、`.yaml`、`.xml`、`.html`、`.rtf`、`.svg`、源码与压缩包）会直接跳过 `getImages(att)` 图片探测逻辑。
 - 实际允许上传的扩展名列表（`@isAllowedUploadExt`）仍严格与 `src/lib/server/content.ts` 中 `assetModules` 一致：`pdf`、`m4a`、`mp3`、`aac`、`wav`、`ogg`、`oga`、`mp4`、`m4v`、`mov`、`webm`、`zip`、`csv`、`txt`、`doc`、`docx`、`xls`、`xlsx`、`ppt`、`pptx`、`key`、`numbers`、`pages`、`bin`（已移除 `.svg`），同步至 `notes-export/media/attachments/<32位MD5>.<ext>`。
 - 未列入上传白名单的非图片扩展名（例如 `.svg`、`.md`、`.json`、`.rtf`）会在上传前直接拒绝并弹窗中止本次同步，避免 Cloudflare Pages 构建因未打包资源失败。
 - 单文件大小上限为 `15 MB`（`15728640` 字节），同时适用于非图片附件与 GIF。超出上限时，快捷指令会弹窗提示改用外部链接并中止本次同步。
@@ -99,7 +99,7 @@ Memoire
 
 ### 增量复用、内链与改名别名
 
-- 全量笔记预检循环改用紧凑的 `\u241e`/`\u241f` 分隔记录，移除逐篇 Base64 编码与 O(N²) 字符串拼接（循环外一次 `joinText`；`snapshot-planner.js` 同时向后兼容原始 `\u001e`/`\u001f` 与旧版管道符+Base64 行）。
+- 全量笔记预检循环收集紧凑的分隔记录并在循环外一次合并，随后计算本地 MD5 指纹。
 - 每次运行先调用 `GET /repos/{owner}/{repo}` 读取仓库可见性（`private`），再拉取分支引用与 `HEAD` 提交的完整 Git 树（若返回 `truncated === true` 则中止），并索引 `notes-export/media/**` 及 `public-notes.json`、`note-routes.json` 的 blob SHA。
 - 读取 `notes-export/public-notes.json` 和 `notes-export/note-routes.json` 时通过 `GET /git/blobs/{sha}` 获取，避开 GitHub `/contents/` 接口的 `1 MB` 限制。
 - 快照比较与匹配将 `created` / `modified` 时间戳统一按**整秒粒度**（`Math.floor(Date.parse(iso) / 1000)`）比对，避免 Mac 毫秒级与 iOS 整秒级时间戳来回触发重传或误报时间回退。菜单 URL 会安全 `decodeURIComponent` 百分号编码的中文路径（同时拦截编码后的路径穿越），自定义 `slug` 统一执行 NFC 规范化。
@@ -153,7 +153,7 @@ Memoire
 
 ### 从 GitHub Releases 安装（推荐）
 
-绝大多数用户无需在本地安装 Cherri。直接从 GitHub Releases 在 iPhone 或 Mac 上下载公开签名的空白快捷指令（最新发布含 `v0.1.1` 加固更新）：
+绝大多数用户无需在本地安装 Cherri。直接从 GitHub Releases 在 iPhone 或 Mac 上下载公开签名的空白快捷指令（最新版本）：
 
 - [`Memoire-Sync.shortcut`](https://github.com/guoyingwei6/memoire/releases/latest/download/Memoire-Sync.shortcut)
 
@@ -167,10 +167,11 @@ Release 包使用 `MEMOIRE_SKIP_LOCAL_CONFIG=1 MEMOIRE_SIGN_MODE=anyone node sho
 pnpm shortcut:build
 ```
 
-该命令调用 `node shortcuts/build.mjs`，产物输出至 `shortcuts/dist/Memoire-Sync.shortcut`：
+该命令调用 `node shortcuts/build.mjs`，产物输出至 `shortcuts/dist/<名称>.shortcut`（默认为 `Memoire-Sync.shortcut`，本地迁移时自动对齐匹配到的快捷指令名或 `MEMOIRE_SHORTCUT_NAME`）：
 
 - 本地签名使用 `/usr/bin/shortcuts sign --mode people-who-know-me`（可通过 `MEMOIRE_SIGN_MODE` 调整；仅当 `MEMOIRE_SKIP_LOCAL_CONFIG=1` 时允许 `anyone`），输出文件权限设为 `0600`（`AEA1` 头）。
-- 本地构建不读取 `NoteStore.sqlite`，也不绑定任何父/子文件夹 UUID。`shortcuts/build.mjs` **仅**读取本机 `Shortcuts.sqlite` 中的 `Memoire-Sync`（不回退读取任何旧版快捷指令）以保留已有顶部配置；可通过 `MEMOIRE_*` 环境变量覆盖（`MEMOIRE_GITHUB_TOKEN`、`MEMOIRE_GITHUB_OWNER`、`MEMOIRE_GITHUB_REPO`、`MEMOIRE_GITHUB_BRANCH`、`MEMOIRE_API_PROXY`、`MEMOIRE_BOT_NAME`、`MEMOIRE_BOT_EMAIL`、`MEMOIRE_ROOT_FOLDER`）。`root_folder` 默认填入 `Memoire`。
+- 本地构建不读取 `NoteStore.sqlite`，也不绑定任何父/子文件夹 UUID。`shortcuts/build.mjs` 按顺序读取本机 `Shortcuts.sqlite`（`Memoire-Sync` → `Moire-Blog-Sync`）以保留已有顶部配置，并将输出文件名与 `#define name` 自动对齐匹配源（可通过 `MEMOIRE_SHORTCUT_NAME` 覆盖）；可通过 `MEMOIRE_*` 环境变量覆盖（`MEMOIRE_GITHUB_TOKEN`、`MEMOIRE_GITHUB_OWNER`、`MEMOIRE_GITHUB_REPO`、`MEMOIRE_GITHUB_BRANCH`、`MEMOIRE_API_PROXY`、`MEMOIRE_BOT_NAME`、`MEMOIRE_BOT_EMAIL`、`MEMOIRE_ROOT_FOLDER`）。设置 `MEMOIRE_SKIP_LOCAL_CONFIG=1` 时完全跳过读取 `Shortcuts.sqlite` 并固定输出空白 `shortcuts/dist/Memoire-Sync.shortcut`。`root_folder` 默认填入 `Memoire`。
+- 编译后，`shortcuts/build.mjs` 会为所有产出输出与涉及隐私授权的动作（含 `documentpicker.save` 与 `notification`）分配**确定性 MD5 派生 UUID v4**，同步重映射 `GroupingIdentifier` 与 `OutputUUID` 引用（拒绝原始重复 UUID），固定 `minClientVersion >= 2025`，并收敛缓存落盘分支，使 iOS/macOS 的 **「始终允许」** 授权跨运行与跨重编升级持续生效。
 - 用户填写的 `root_folder` 在 Cherri 编译完成后直接以纯字面量文本写入 `WFTextActionText` 动作参数，不会在编译前插入源码，避免其中的特殊字符干扰编译或触发变量插值。
 - `shortcuts/dist/` 已加入 `.gitignore`，避免含本地凭据与配置的签名包被提交到仓库。
 - 若仅需生成不读取 `Shortcuts.sqlite` 与 `MEMOIRE_*` 配置环境变量的空白模板，运行以下命令（保留 `shortcuts/memoire-sync.cherri` 中的默认占位值：`github_token` 与 `github_owner` 留空，保留 `github_repo="memoire"`、`github_branch="main"`、`api_proxy`、`bot_name`、`bot_email`、`root_folder="Memoire"`）：
@@ -185,7 +186,7 @@ MEMOIRE_SKIP_LOCAL_CONFIG=1 MEMOIRE_SIGN_MODE=anyone node shortcuts/build.mjs
 MEMOIRE_SKIP_LOCAL_CONFIG=1 node shortcuts/build.mjs --verify-only
 ```
 
-> **一次性重装提醒：** 从旧版 `Memoire-Sync` 升级的现有用户，须在 Mac 上执行一次 `pnpm shortcut:build` 并重新导入 `shortcuts/dist/Memoire-Sync.shortcut`（或导入更新后的 GitHub Release），以生效 `1x1` GIF 预剥离、批量转换、`silent_network_errors`、`memoire-sync-blobs.json` 断点续传、`public-notes.json` 独立 blob 上传与 `409`/`422` 自动重试。
+> **更新 `Memoire-Sync`：** 安装在 iPhone/Mac 上的快捷指令为本地签名副本，每当仓库 `shortcuts/` 更新时，请重新导入最新 GitHub Release 或在 Mac 上重跑一次 `pnpm shortcut:build`。重新导入时请选择 **「替换」**（不要选「保留两者」），以保留已授予的动作级「始终允许」权限与「当备忘录关闭时」个人自动化绑定。
 
 切勿对外分享包含个人 Token 或本地配置的 `.shortcut` 文件。
 
@@ -271,5 +272,6 @@ LaunchAgent 回退链路保留以下保护机制：
 - **分支与暂存区门禁**：校验当前分支必须为 `main`，导出前后均拒绝无关暂存文件，提交时仅暂存 `notes-export/`（`public-notes.json`、`media/`、`note-routes.json`）。
 - **草稿目录与 `.svg` 跳过**：可选的 `scripts/notes/export-macos-notes.mjs` 除跳过 `_` 前缀笔记标题外，也会跳过 `_` 前缀子文件夹（除非显式包含草稿），并排除 `.svg` 附件导出。
 - **候选文件写入、替换与失败清理**：导出先写入候选快照 `logs/public-notes.candidate.json` 与候选路由表 `logs/note-routes.candidate.json`。若导出或健康状态检查失败（`exportDiagnostics.status !== "ok"`，或笔记/标签/附件/图片数量下降超过 `MOIRE_NOTES_MAX_DROP_RATIO` 阈值，默认 `0.5`），会自动清理本次新增媒体与候选文件，不影响现有快照。检查通过后，`note-routes.json` 与 `public-notes.json` 通过两次独立的 `renameSync` 调用分别替换（若第二次 `renameSync` 失败，不提供跨文件回滚），随后清理未引用媒体。
-- **推送前 `remote/main..HEAD` 范围校验与补推**：推送前（默认开启远端同步）在提交完成后（或补推未推送提交前）执行 `git pull --rebase origin main`，随后检查 `remote/main..HEAD` 范围内提交触及的所有文件均位于 `notes-export/` 下；若此前因断网残留仅涉及 `notes-export/` 的未推送提交，下一轮无新变更时会自动变基、复核并补推。
+- **推送前 `remote/main..HEAD` 范围校验与补推**：推送前（默认开启远端同步）在导出前执行 `git fetch`，并在提交完成后（或补推未推送提交前）执行 `git pull --rebase origin main`（冲突时通过 `git rebase --abort` 安全中止），随后检查 `remote/main..HEAD` 范围内提交触及的所有文件均位于 `notes-export/` 下；若此前因断网残留仅涉及 `notes-export/` 的未推送提交，下一轮无新变更时会自动变基、复核并补推。
+- **SQLite WAL 空闲预检与快捷指令对齐**：`export-macos-notes.mjs` 在 `logs/notes-export-state.json` 记录 `NoteStore.sqlite` / `-wal` 的 `mtime` 与大小，备忘录无变动时跳过启动 JXA（可用 `--force` 强制导出）；时间戳按整秒向下取整、媒体按 MD5 命名，并通过单次 `sqlite3 -readonly -json` 查询读取 `ZISPINNED` 保持与 `Memoire-Sync` 一致。
 - **诊断文件说明**：`exportDiagnostics` 会随快照写入 `notes-export/public-notes.json`，完整的导出运行日志与运行态统计写入 `logs/notes-export-last.json`；`logs/notes-publish-last.json` 记录最近一次有变更发布的健康度、清理媒体数、提交号与推送状态，无变化（no-op）运行会直接退出且不更新该文件。若某轮失败，`launchd` 会在下一个间隔重试。

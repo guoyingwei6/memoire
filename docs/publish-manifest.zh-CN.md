@@ -29,7 +29,7 @@ Apple Notes 导出是一条单向发布工作流，但生成的网站仍应能�
 }
 ```
 
-清单不包含笔记正文、凭据或原始私有 Notes 标识符。`root` 严格是 `root.id || root.name || 'moire-public-root'` 的小写 SHA-256 摘要，绝不直接保存原始值。路径均相对于 `content/`。它们必须经过 Unicode 规范化，即使忽略大小写也必须唯一，并且不得包含绝对路径前缀、空路径段、`.`/`..`、反斜杠、查询参数、片段或控制字符。清单不能声明自己归其所有。`markdown` 条目必须以 `.md` 结尾；`media` 条目必须位于 `media/` 或 `media/attachments/` 下，并使用 `src/lib/sync/publish-manifest.js` 允许的图片、音频、视频、文档或压缩包扩展名。这可以防止伪造或过期的清单把删除权限扩大到不相关的仓库文件。
+清单不包含笔记正文、凭据或原始私有 Notes 标识符。`root` 严格是 `normalizeFolderKey(root.name) || root.id || 'moire-public-root'` 的小写 SHA-256 摘要，绝不直接保存原始值。路径均相对于 `content/`。它们必须经过 Unicode 规范化，即使忽略大小写也必须唯一，并且不得包含绝对路径前缀、空路径段、`.`/`..`、反斜杠、查询参数、片段或控制字符。清单不能声明自己归其所有。`markdown` 条目必须以 `.md` 结尾；`media` 条目必须位于 `media/` 或 `media/attachments/` 下，并使用 `src/lib/sync/publish-manifest.js` 允许的图片、音频、视频、文档或压缩包扩展名。这可以防止伪造或过期的清单把删除权限扩大到不相关的仓库文件。
 
 ## 快照清理与构建期协调的区别
 
@@ -49,7 +49,7 @@ Apple Notes 导出是一条单向发布工作流，但生成的网站仍应能�
    - `remove`：上一份清单中存在、但下一份清单中不存在的文件；
    - `relocate`：类型和摘要相同的 remove/upsert 配对，通常是重命名或移动候选项。
 
-构建期清单步骤特意在此停止，本身不会删除任何仓库内容。注意：`pnpm run notes:prepare` 会向 `build-content-from-export.mjs` 传入 `--clean true`；该参数会先读取上一份清单，再在重新生成 `content/**` 之前清理旧的 `content/` 非隐藏子目录（`responsive-media` 除外）以及 `notes-export/media/` 中已不存在的孤儿 `content/responsive-media/*.webp` 衍生图。
+构建期清单步骤特意在此停止，本身不会删除任何仓库内容。注意：`pnpm run notes:prepare` 会向 `build-content-from-export.mjs` 传入 `--clean true`；该参数会重新生成新清单（`previousManifest = null`），同时读取现有清单中的 markdown 条目，仅清理 `content/index.md`、当前生效栏目目录、旧清单纳管的 markdown 文件、未再引用的 `content/media/*`（媒体文件按 `size` + `mtime` 增量同步），以及 `notes-export/media/` 中已不存在的孤儿 `content/responsive-media/*.webp` 衍生图。
 
 如果以后启用基于该清单的自动清理，必须使用以下顺序：
 
