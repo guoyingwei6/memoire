@@ -98,7 +98,7 @@ Open the Shortcut and fill in the top variables:
 
 Run `Memoire-Sync` once. Review the confirmation preview (and drop-protection prompt when replacing the starter demo) and confirm to publish your notes and prune the 6 starter images in a single commit. Confirming updates only the remote GitHub snapshot and does not delete notes in Apple Notes.
 
-> **Optional tip (iOS automation):** After your first manual sync works, you can add an iOS Personal Automation triggered **When Notes closes** to run `Memoire-Sync` automatically (`notify_on_noop` defaults to `false` for silent runs). It performs lightweight GitHub API checks when closing Notes and only commits on changes; Cloudflare Pages Free includes 500 builds/month.
+> **Optional tip (iOS automation):** After your first manual sync works, you can add an iOS Personal Automation triggered **When Notes closes** to run `Memoire-Sync` automatically (`notify_on_noop` defaults to `false` for silent runs). With `enable_local_precheck` enabled by default, it hashes allowlisted public notes locally and exits immediately with **0 network requests** if only private notes changed—only contacting GitHub and committing when public notes change (Cloudflare Pages Free includes 500 builds/month).
 
 > **Password lock notice:** Single-note password locking is a **lightweight casual/fun gate** for personal blogging (for example, putting a passcode on everyday photos), **not** high-security encryption for sensitive secrets. Keep your repository **Private**, use a proper native `name | value` table, and note that standalone static media/attachment URLs have no server-side access control. See [Note password protection](./docs/configuration.md#note-password-protection).
 

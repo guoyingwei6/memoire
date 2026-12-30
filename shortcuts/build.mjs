@@ -220,10 +220,34 @@ function getTokenVarName(wfInput) {
 	return null;
 }
 
+const CACHE_FILE_NAME = 'memoire-sync-cache.txt';
+
+function unwrapAttachmentToken(param, label) {
+	if (!param || typeof param !== 'object') {
+		throw new Error(`Expected WFTextTokenAttachment or single-placeholder WFTextTokenString for ${label}.`);
+	}
+	if (param.WFSerializationType === 'WFTextTokenAttachment') {
+		return param;
+	}
+	if (
+		param.WFSerializationType === 'WFTextTokenString' &&
+		param.Value?.string === '\uFFFC' &&
+		param.Value?.attachmentsByRange?.['{0, 1}']
+	) {
+		return {
+			Value: param.Value.attachmentsByRange['{0, 1}'],
+			WFSerializationType: 'WFTextTokenAttachment'
+		};
+	}
+	throw new Error(`Unexpected serialization for ${label}: ${param.WFSerializationType}`);
+}
+
 function validateActions(actions) {
 	const groupStack = [];
 	const seenUUIDs = new Set();
 	let filterNotesCount = 0;
+	let cacheOpenCount = 0;
+	let cacheSaveCount = 0;
 
 	const checkTokenRefs = (node, actionIndex) => {
 		if (!node || typeof node !== 'object') return;
@@ -256,6 +280,34 @@ function validateActions(actions) {
 			filterNotesCount++;
 			if (Object.hasOwn(params, 'WFContentItemFilter')) {
 				throw new Error(`filter.notes at index ${i} must not contain WFContentItemFilter (folder UUID/static predicate binding is forbidden).`);
+			}
+		}
+
+		if (ident === 'is.workflow.actions.documentpicker.open') {
+			cacheOpenCount++;
+			if (
+				params.WFShowFilePicker !== false ||
+				params.WFFileErrorIfNotFound !== false ||
+				params.WFGetFilePath !== CACHE_FILE_NAME ||
+				Object.hasOwn(params, 'WFFile') ||
+				Object.hasOwn(params, 'WFFolder')
+			) {
+				throw new Error(`documentpicker.open at index ${i} has invalid cache params: ${JSON.stringify(params)}`);
+			}
+		}
+
+		if (ident === 'is.workflow.actions.documentpicker.save') {
+			cacheSaveCount++;
+			if (
+				params.WFAskWhereToSave !== false ||
+				params.WFSaveFileOverwrite !== true ||
+				params.WFFileDestinationPath !== CACHE_FILE_NAME ||
+				params.WFInput?.WFSerializationType !== 'WFTextTokenAttachment' ||
+				params.WFInput?.Value?.VariableName !== 'expectedCache' ||
+				Object.hasOwn(params, 'WFFile') ||
+				Object.hasOwn(params, 'WFFolder')
+			) {
+				throw new Error(`documentpicker.save at index ${i} has invalid cache params: ${JSON.stringify(params)}`);
 			}
 		}
 
@@ -318,6 +370,12 @@ function validateActions(actions) {
 	}
 	if (filterNotesCount !== 1) {
 		throw new Error(`Expected exactly 1 filter.notes action, got ${filterNotesCount}.`);
+	}
+	if (cacheOpenCount !== 1) {
+		throw new Error(`Expected exactly 1 documentpicker.open cache action, got ${cacheOpenCount}.`);
+	}
+	if (cacheSaveCount !== 3) {
+		throw new Error(`Expected exactly 3 documentpicker.save cache actions, got ${cacheSaveCount}.`);
 	}
 }
 
@@ -502,6 +560,18 @@ function patchWorkflow(workflow, localInputs, mergedConfig) {
 			act.WFWorkflowActionParameters?.WFImageFormat === 'JPEG'
 		) {
 			delete act.WFWorkflowActionParameters.WFImageFormat;
+		}
+		if (act.WFWorkflowActionIdentifier === 'is.workflow.actions.documentpicker.open') {
+			const p = (act.WFWorkflowActionParameters ||= {});
+			p.WFFileErrorIfNotFound = false;
+			p.WFShowFilePicker = false;
+			delete p.WFGetFolderContents;
+		}
+		if (act.WFWorkflowActionIdentifier === 'is.workflow.actions.documentpicker.save') {
+			const p = (act.WFWorkflowActionParameters ||= {});
+			p.WFAskWhereToSave = false;
+			p.WFSaveFileOverwrite = true;
+			p.WFInput = unwrapAttachmentToken(p.WFInput, 'documentpicker.save.WFInput');
 		}
 	}
 

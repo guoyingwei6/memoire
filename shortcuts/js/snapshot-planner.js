@@ -989,6 +989,116 @@
     };
   }
 
+  function localFingerprint(input) {
+    var targetKey = base64ToUtf8(input.targetKeyB64);
+    var rootFolderName = base64ToUtf8(input.rootFolderNameB64).trim();
+    if (!rootFolderName) {
+      throw new Error('Missing root_folder configuration');
+    }
+    var rootFolderKey = assertSafeSectionKey(normalizeFolderKey(rootFolderName), rootFolderName);
+    var rootIndexHtml = base64ToUtf8(input.rootIndexHtmlB64);
+    var allowInfo = extractAllowedSections(rootIndexHtml);
+    var allowed = allowInfo.allowed;
+
+    var rootMetaLines = decodeLines(input.rootIndexMetaB64);
+    if (rootMetaLines.length !== 1) {
+      throw new Error('Expected exactly 1 root index metadata row, got ' + rootMetaLines.length);
+    }
+    var rootCur = parseMetaLine(rootMetaLines[0]);
+    if (!isIndexName(rootCur.name)) {
+      throw new Error('Root index note name mismatch: ' + rootCur.name);
+    }
+    if (rootCur.folder.toLocaleLowerCase() !== rootFolderName.toLocaleLowerCase()) {
+      throw new Error('Root index note folder mismatch: expected "' + rootFolderName + '", got "' + rootCur.folder + '"');
+    }
+
+    var allLines = decodeLines(input.allNotesMetaB64);
+    var folderNameByKey = Object.create(null);
+    var notesBySectionKey = Object.create(null);
+
+    for (var i = 0; i < allLines.length; i += 1) {
+      var meta = parseMetaLine(allLines[i]);
+      if (!meta.folder || !meta.name) continue;
+      if (meta.folder.charAt(0) === '_') continue;
+      if (meta.folder === '.' || meta.folder === '..' || meta.folder.indexOf('/') !== -1 || meta.folder.indexOf('\\') !== -1) continue;
+      var fKey = normalizeFolderKey(meta.folder);
+      if (!fKey || fKey === rootFolderKey) continue;
+      if (!allowed[fKey]) continue;
+
+      if (!folderNameByKey[fKey]) {
+        folderNameByKey[fKey] = meta.folder;
+        notesBySectionKey[fKey] = [];
+      } else if (folderNameByKey[fKey] !== meta.folder) {
+        throw new Error('Ambiguous section folders share normalized key "' + fKey + '": "' + folderNameByKey[fKey] + '" and "' + meta.folder + '"');
+      }
+
+      if (isDraftName(meta.name)) continue;
+      notesBySectionKey[fKey].push(meta);
+    }
+
+    var sectionKeys = Object.keys(folderNameByKey).sort(function (a, b) {
+      return folderNameByKey[a].localeCompare(folderNameByKey[b]);
+    });
+    var sectionsFp = [];
+    var publishableCount = 0;
+    for (var ski = 0; ski < sectionKeys.length; ski += 1) {
+      var sKey = sectionKeys[ski];
+      var secNotes = notesBySectionKey[sKey];
+      if (!secNotes.length) continue;
+      secNotes.sort(function (a, b) {
+        if (a.createdIso !== b.createdIso) return a.createdIso < b.createdIso ? -1 : 1;
+        if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+        if (a.modifiedIso !== b.modifiedIso) return a.modifiedIso < b.modifiedIso ? -1 : 1;
+        return a.idx - b.idx;
+      });
+      var noteRows = [];
+      for (var nri = 0; nri < secNotes.length; nri += 1) {
+        var nItem = secNotes[nri];
+        noteRows.push([
+          nItem.name,
+          nItem.createdIso,
+          nItem.modifiedIso,
+          nItem.pinned ? 1 : 0,
+          nItem.tags.slice().sort()
+        ]);
+        publishableCount += 1;
+      }
+      sectionsFp.push({
+        key: sKey,
+        name: folderNameByKey[sKey],
+        notes: noteRows
+      });
+    }
+
+    if (sectionsFp.length === 0 || publishableCount === 0) {
+      throw new Error('Root index menu matched no publishable sections or notes (sections=' + sectionsFp.length + ', notes=' + publishableCount + '). Aborted to avoid overwriting remote snapshot.');
+    }
+
+    var fpMaterial = JSON.stringify({
+      v: 1,
+      target: targetKey,
+      rootFolder: rootFolderName,
+      allowedList: allowInfo.allowedList,
+      root: {
+        name: rootCur.name,
+        folder: rootCur.folder,
+        createdIso: rootCur.createdIso,
+        modifiedIso: rootCur.modifiedIso,
+        pinned: rootCur.pinned ? 1 : 0,
+        tags: rootCur.tags.slice().sort(),
+        htmlB64: String(input.rootIndexHtmlB64 || ''),
+        mdB64: String(input.rootIndexNativeMdB64 || '')
+      },
+      sections: sectionsFp
+    });
+
+    return {
+      ok: true,
+      okFlag: '1',
+      fpMaterialB64: utf8ToBase64(fpMaterial)
+    };
+  }
+
   function planSections(input) {
     var rootFolderName = base64ToUtf8(input.rootFolderNameB64).trim();
     if (!rootFolderName) {
@@ -1833,6 +1943,8 @@
     }
     if (input.mode === 'index_tree') {
       writeOutput(indexTree(input));
+    } else if (input.mode === 'local_fingerprint') {
+      writeOutput(localFingerprint(input));
     } else if (input.mode === 'plan_sections') {
       writeOutput(planSections(input));
     } else if (input.mode === 'build_commit') {

@@ -27,7 +27,11 @@ comment('Memoire-Sync Setup
    - GIFs are preserved as-is; non-image attachments are capped at 15 MB (15728640 bytes).
 
 4. Silent mode:
-   - notify_on_noop defaults to false (no notification when already up to date); set true to notify on no-op runs.')
+   - notify_on_noop defaults to false (no notification when already up to date); set true to notify on no-op runs.
+
+5. Local fingerprint precheck (0-network instant exit):
+   - enable_local_precheck defaults to true: hashes root_folder/index and allowlisted non-draft notes locally into iCloud Drive/Shortcuts/memoire-sync-cache.txt.
+   - Closing Apple Notes without modifying public notes exits immediately with 0 network requests; pass text "force" as Shortcut input to bypass precheck and reconcile with GitHub, or set enable_local_precheck to false to disable cache reads/writes.')
 
 comment('MOIRE_PATCH_CFG:token')
 @github_token = ""
@@ -46,6 +50,11 @@ comment('MOIRE_PATCH_CFG:bot_email')
 comment('MOIRE_PATCH_CFG:root_folder')
 @root_folder = "Memoire"
 @notify_on_noop = false
+@enable_local_precheck = true
+
+@rawRunInput = "{ShortcutInput}"
+@runInputTrim = trimWhitespace(@rawRunInput)
+@runMode = lowercase(@runInputTrim)
 
 @dq = '"'
 @lb = '{'
@@ -124,6 +133,104 @@ if @tokenBareLen == 0 {
     stop()
 }
 @auth = "Bearer {@tokenBare}"
+
+comment('MOIRE_PATCH_ALL_FILTER_NOTES')
+@allNotesList = filterNotes("Creation Date", "Oldest First")
+@allNotesMetaLines = ""
+@rootIndexMatchCount = 0
+@rootIndexIdx = 0
+@rootIndexMetaLine = ""
+for note in @allNotesList {
+    @aIdx = RepeatIndex
+    comment('MOIRE_PATCH_NOTE_PROP:allTitle')
+    @aTitle = "{note}"
+    comment('MOIRE_PATCH_NOTE_PROP:allFolder')
+    @aFolder = "{note}"
+    comment('MOIRE_PATCH_NOTE_PROP:allCreationDate')
+    @aCreatedIso = formatDate(note, "ISO 8601")
+    comment('MOIRE_PATCH_NOTE_PROP:allModificationDate')
+    @aModifiedIso = formatDate(note, "ISO 8601")
+    comment('MOIRE_PATCH_NOTE_PROP:allPinned')
+    @aPinned = "{note}"
+    comment('MOIRE_PATCH_NOTE_PROP:allTags')
+    @aTags = "{note}"
+
+    @aTitleTrim = trimWhitespace(@aTitle)
+    @aFolderTrim = trimWhitespace(@aFolder)
+    @aTitleLower = lowercase(@aTitleTrim)
+    @aFolderLower = lowercase(@aFolderTrim)
+
+    @aNameB64 = base64Encode(@aTitleTrim, "None")
+    @aFolderB64 = base64Encode(@aFolderTrim, "None")
+    @aCreatedB64 = base64Encode(@aCreatedIso, "None")
+    @aModifiedB64 = base64Encode(@aModifiedIso, "None")
+    @aPinnedB64 = base64Encode(@aPinned, "None")
+    @aTagsB64 = base64Encode(@aTags, "None")
+    @metaLine = "{@aIdx}|{@aNameB64}|{@aFolderB64}|{@aCreatedB64}|{@aModifiedB64}|{@aPinnedB64}|{@aTagsB64}"
+    @allNotesMetaLines = "{@allNotesMetaLines}\n{@metaLine}"
+
+    if @aFolderLower == @rootFolderLower {
+        if @aTitleLower == "index" {
+            @rootIndexMatchCount = @rootIndexMatchCount + 1
+            @rootIndexIdx = @aIdx
+            @rootIndexMetaLine = @metaLine
+        }
+    }
+}
+
+if @rootIndexMatchCount != 1 {
+    alert("Root folder {@rootFolder} must contain exactly one index note (found {@rootIndexMatchCount}).", "Memoire: Sync")
+    stop()
+}
+
+@noteObj = getListItem(@allNotesList, @rootIndexIdx)
+comment('MOIRE_PATCH_MAKE_HTML:root')
+@rootIndexHtml = makeHTML(@noteObj, true)
+@rootIndexHtmlText = "{@rootIndexHtml}"
+@rootIndexHtmlB64 = base64Encode(@rootIndexHtmlText, "None")
+comment('MOIRE_PATCH_NOTE_PROP:rootMarkdownBody')
+@rootIndexNativeMd = "{@noteObj}"
+@rootIndexNativeMdB64 = base64Encode(@rootIndexNativeMd, "None")
+
+@rootFolderNameB64 = base64Encode(@rootFolder, "None")
+@rootIndexMetaB64 = base64Encode(@rootIndexMetaLine, "None")
+@allNotesMetaB64 = base64Encode(@allNotesMetaLines, "None")
+
+@targetKey = "{@apiProxyClean}|{@owner}|{@repo}|{@branch}"
+@targetKeyB64 = base64Encode(@targetKey, "None")
+
+@fpPayload = "{@lb}{@dq}mode{@dq}:{@dq}local_fingerprint{@dq},{@dq}targetKeyB64{@dq}:{@dq}{@targetKeyB64}{@dq},{@dq}rootFolderNameB64{@dq}:{@dq}{@rootFolderNameB64}{@dq},{@dq}rootIndexMetaB64{@dq}:{@dq}{@rootIndexMetaB64}{@dq},{@dq}rootIndexHtmlB64{@dq}:{@dq}{@rootIndexHtmlB64}{@dq},{@dq}rootIndexNativeMdB64{@dq}:{@dq}{@rootIndexNativeMdB64}{@dq},{@dq}allNotesMetaB64{@dq}:{@dq}{@allNotesMetaB64}{@dq}{@rb}"
+@fpPayloadB64 = base64Encode(@fpPayload, "None")
+@fpHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@fpPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__SNAPSHOT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
+@fpHtmlB64 = base64Encode(@fpHtml, "None")
+@fpUrl = url("data:text/html;base64,{@fpHtmlB64}")
+@fpPage = getWebpageContents(@fpUrl)
+@fpOutText = "{@fpPage}"
+@fpRes = getDictionary(@fpOutText)
+
+@fpOkStr = "{@fpRes['okFlag']}"
+if @fpOkStr != "1" {
+    @fpErr = "{@fpRes['error']}"
+    alert("Local precheck failed: {@fpErr}", "Memoire: Sync")
+    stop()
+}
+
+@fpMaterialB64 = "{@fpRes['fpMaterialB64']}"
+@localFp = hash(@fpMaterialB64, "MD5")
+@expectedCache = "v1:{@localFp}"
+
+if @enable_local_precheck == true {
+    if @runMode != "force" {
+        @cachedFile = getFile("memoire-sync-cache.txt", nil, false)
+        @cachedText = trimWhitespace("{@cachedFile}")
+        if @cachedText == @expectedCache {
+            if @notify_on_noop == true {
+                showNotification("No local changes in public notes; skipped remote sync", "Memoire: Sync", false)
+            }
+            stop()
+        }
+    }
+}
 
 @repoMetaRaw = downloadURL("{@repoApi}", {
     "Authorization": "{@auth}",
@@ -253,68 +360,6 @@ if @noteRoutesShaLen > 0 {
     @nrBlobText = "{@nrBlobRaw}"
     @noteRoutesRespB64 = base64Encode(@nrBlobText, "None")
 }
-
-comment('MOIRE_PATCH_ALL_FILTER_NOTES')
-@allNotesList = filterNotes("Creation Date", "Oldest First")
-@allNotesMetaLines = ""
-@rootIndexMatchCount = 0
-@rootIndexIdx = 0
-@rootIndexMetaLine = ""
-for note in @allNotesList {
-    @aIdx = RepeatIndex
-    comment('MOIRE_PATCH_NOTE_PROP:allTitle')
-    @aTitle = "{note}"
-    comment('MOIRE_PATCH_NOTE_PROP:allFolder')
-    @aFolder = "{note}"
-    comment('MOIRE_PATCH_NOTE_PROP:allCreationDate')
-    @aCreatedIso = formatDate(note, "ISO 8601")
-    comment('MOIRE_PATCH_NOTE_PROP:allModificationDate')
-    @aModifiedIso = formatDate(note, "ISO 8601")
-    comment('MOIRE_PATCH_NOTE_PROP:allPinned')
-    @aPinned = "{note}"
-    comment('MOIRE_PATCH_NOTE_PROP:allTags')
-    @aTags = "{note}"
-
-    @aTitleTrim = trimWhitespace(@aTitle)
-    @aFolderTrim = trimWhitespace(@aFolder)
-    @aTitleLower = lowercase(@aTitleTrim)
-    @aFolderLower = lowercase(@aFolderTrim)
-
-    @aNameB64 = base64Encode(@aTitleTrim, "None")
-    @aFolderB64 = base64Encode(@aFolderTrim, "None")
-    @aCreatedB64 = base64Encode(@aCreatedIso, "None")
-    @aModifiedB64 = base64Encode(@aModifiedIso, "None")
-    @aPinnedB64 = base64Encode(@aPinned, "None")
-    @aTagsB64 = base64Encode(@aTags, "None")
-    @metaLine = "{@aIdx}|{@aNameB64}|{@aFolderB64}|{@aCreatedB64}|{@aModifiedB64}|{@aPinnedB64}|{@aTagsB64}"
-    @allNotesMetaLines = "{@allNotesMetaLines}\n{@metaLine}"
-
-    if @aFolderLower == @rootFolderLower {
-        if @aTitleLower == "index" {
-            @rootIndexMatchCount = @rootIndexMatchCount + 1
-            @rootIndexIdx = @aIdx
-            @rootIndexMetaLine = @metaLine
-        }
-    }
-}
-
-if @rootIndexMatchCount != 1 {
-    alert("Root folder {@rootFolder} must contain exactly one index note (found {@rootIndexMatchCount}).", "Memoire: Sync")
-    stop()
-}
-
-@noteObj = getListItem(@allNotesList, @rootIndexIdx)
-comment('MOIRE_PATCH_MAKE_HTML:root')
-@rootIndexHtml = makeHTML(@noteObj, true)
-@rootIndexHtmlText = "{@rootIndexHtml}"
-@rootIndexHtmlB64 = base64Encode(@rootIndexHtmlText, "None")
-comment('MOIRE_PATCH_NOTE_PROP:rootMarkdownBody')
-@rootIndexNativeMd = "{@noteObj}"
-@rootIndexNativeMdB64 = base64Encode(@rootIndexNativeMd, "None")
-
-@rootFolderNameB64 = base64Encode(@rootFolder, "None")
-@rootIndexMetaB64 = base64Encode(@rootIndexMetaLine, "None")
-@allNotesMetaB64 = base64Encode(@allNotesMetaLines, "None")
 
 @planPayload = "{@lb}{@dq}mode{@dq}:{@dq}plan_sections{@dq},{@dq}repoPrivate{@dq}:{@dq}{@isRepoPrivate}{@dq},{@dq}rootFolderNameB64{@dq}:{@dq}{@rootFolderNameB64}{@dq},{@dq}rootIndexMetaB64{@dq}:{@dq}{@rootIndexMetaB64}{@dq},{@dq}rootIndexHtmlB64{@dq}:{@dq}{@rootIndexHtmlB64}{@dq},{@dq}allNotesMetaB64{@dq}:{@dq}{@allNotesMetaB64}{@dq},{@dq}treeIndexB64{@dq}:{@dq}{@treeIndexB64}{@dq},{@dq}publicNotesSha{@dq}:{@dq}{@publicNotesSha}{@dq},{@dq}noteRoutesSha{@dq}:{@dq}{@noteRoutesSha}{@dq},{@dq}publicNotesRespB64{@dq}:{@dq}{@publicNotesRespB64}{@dq},{@dq}noteRoutesRespB64{@dq}:{@dq}{@noteRoutesRespB64}{@dq}{@rb}"
 @planPayloadB64 = base64Encode(@planPayload, "None")
@@ -627,6 +672,10 @@ if @buildOkStr != "1" {
 
 @noopStr = "{@buildRes['noopFlag']}"
 if @noopStr == "1" {
+    if @enable_local_precheck == true {
+        saveFile("memoire-sync-cache.txt", @expectedCache, true)
+        nothing()
+    }
     if @notify_on_noop == true {
         showNotification("Already up to date", "Memoire: Sync", false)
     }
@@ -654,6 +703,10 @@ if @newTreeLen == 0 {
     stop()
 }
 if @newTreeSha == @baseTreeSha {
+    if @enable_local_precheck == true {
+        saveFile("memoire-sync-cache.txt", @expectedCache, true)
+        nothing()
+    }
     if @notify_on_noop == true {
         showNotification("Already up to date", "Memoire: Sync", false)
     }
@@ -701,6 +754,11 @@ if @patchOk != "1" {
     @patchErr = "{@patchDict['message']}"
     alert("Failed to update branch ref ({@branch}): response mismatch (ref={@updatedRef}, sha={@updatedSha}, msg={@patchErr}).", "Memoire: Sync")
     stop()
+}
+
+if @enable_local_precheck == true {
+    saveFile("memoire-sync-cache.txt", @expectedCache, true)
+    nothing()
 }
 
 @summary = "{@buildRes['summary']}"
