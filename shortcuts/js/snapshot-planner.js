@@ -391,15 +391,26 @@
         var url = (hrefMatch ? hrefMatch[2] : inlineText(rawCell)).trim();
         if (url.charAt(0) !== '/') continue;
         if (/\/{2,}/.test(url) || url.indexOf('\\') !== -1 || /[\s?#]/.test(url)) continue;
-        var segments = url.split('/').filter(Boolean);
-        if (!segments.length || segments.some(function (seg) { return seg === '.' || seg === '..'; })) continue;
-        var firstSeg = segments[0];
-        try {
-          firstSeg = decodeURIComponent(firstSeg);
-        } catch (_err) {
-          // Keep raw segment when percent-encoding is malformed.
+        var rawSegments = url.split('/').filter(Boolean);
+        if (!rawSegments.length) continue;
+        var segments = [];
+        var badSegment = false;
+        for (var si = 0; si < rawSegments.length; si += 1) {
+          var decodedSeg;
+          try {
+            decodedSeg = decodeURIComponent(rawSegments[si]);
+          } catch (_err) {
+            badSegment = true;
+            break;
+          }
+          if (!decodedSeg || decodedSeg === '.' || decodedSeg === '..' || decodedSeg.indexOf('/') !== -1 || decodedSeg.indexOf('\\') !== -1) {
+            badSegment = true;
+            break;
+          }
+          segments.push(decodedSeg);
         }
-        if (!firstSeg || firstSeg === '.' || firstSeg === '..' || firstSeg.indexOf('/') !== -1 || firstSeg.indexOf('\\') !== -1) continue;
+        if (badSegment) continue;
+        var firstSeg = segments[0];
         var firstKey = assertSafeSectionKey(normalizeFolderKey(firstSeg), firstSeg);
         if (RESERVED_SECTION_SLUGS[firstKey]) continue;
         if (!allowed[firstKey]) {
@@ -1320,7 +1331,7 @@
         throw new Error('Local root index note "' + rootCur.name + '" modified time (' + rootCur.modifiedIso + ') is older than remote (' + prevRootModIso + '). Wait for iCloud sync to finish and retry.');
       }
     }
-    var rootReuse = canReuseNote(prevRootNote, rootCur, remoteMedia, remoteAttachments);
+    var rootReuse = !isStarterOrForeignRoot && canReuseNote(prevRootNote, rootCur, remoteMedia, remoteAttachments);
     if (rootReuse && prevRootNote) {
       var rootLock = inspectNoteLockState(prevRootNote.body, prevRootNote.markdown, rootCur.name);
       if (!isRepoPrivate && rootLock.hasLock) {

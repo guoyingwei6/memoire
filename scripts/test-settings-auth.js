@@ -522,6 +522,36 @@ try {
   assert.equal(putCalls, 2);
   assert.deepEqual(seenShas, ['stale-sha', 'fresh-sha']);
 
+  // 409 Conflict with concurrently modified remote site.config.json must fail with 409 instead of clobbering
+  let remoteChangedGets = 0;
+  let remoteChangedPuts = 0;
+  globalThis.fetch = async (_url, options = {}) => {
+    const method = options.method || 'GET';
+    if (method === 'GET') {
+      remoteChangedGets += 1;
+      const bodyConfig = remoteChangedGets === 1
+        ? currentConfig
+        : { ...currentConfig, site: { ...currentConfig.site, title: 'Concurrent Edit' } };
+      return Response.json({
+        sha: remoteChangedGets === 1 ? 'stale-sha' : 'concurrent-sha',
+        content: Buffer.from(`${JSON.stringify(bodyConfig, null, 2)}\n`).toString('base64')
+      });
+    }
+    remoteChangedPuts += 1;
+    return new Response('conflict', { status: 409 });
+  };
+  const concurrentConflictSave = await worker.fetch(
+    new Request(`${origin}/api/settings`, {
+      method: 'POST',
+      headers: { accept: 'application/json', cookie, origin, 'sec-fetch-site': 'same-origin' },
+      body: saveForm
+    }),
+    env
+  );
+  assert.equal(concurrentConflictSave.status, 409, 'PUT 409 with changed remote config must return 409 without overwriting');
+  assert.equal(remoteChangedGets, 2);
+  assert.equal(remoteChangedPuts, 1);
+
   // Restore standard mock for validation tests
   globalThis.fetch = async (_url, options = {}) => {
     if ((options.method || 'GET') === 'GET') {

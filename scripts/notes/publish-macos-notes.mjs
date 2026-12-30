@@ -433,7 +433,7 @@ function hasDirtyTrackedOutsideExport() {
   });
 }
 
-function pullRebaseWithConflictRecovery({ allowReset }) {
+function pullRebaseOrAbort() {
   const rebaseRes = run('git', ['pull', '--rebase', remote, branch], {
     mutates: true,
     allowFailure: true,
@@ -441,27 +441,16 @@ function pullRebaseWithConflictRecovery({ allowReset }) {
     timeout: 30_000,
     env: { GIT_TERMINAL_PROMPT: '0' }
   });
-  if (rebaseRes.status === 0) return { conflictRecovered: false };
+  if (rebaseRes.status === 0) return;
 
   const conflictedFiles = run('git', ['diff', '--name-only', '--diff-filter=U'], {
     capture: true,
     allowFailure: true
   }).stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 
-  const onlyExportConflicts = conflictedFiles.length > 0 && conflictedFiles.every(isInsideExportPrefix);
   run('git', ['rebase', '--abort'], { mutates: true, allowFailure: true, timeout: 30_000 });
-
-  if (!allowReset || !onlyExportConflicts) {
-    if (rebaseRes.stderr) process.stderr.write(rebaseRes.stderr);
-    throw new Error(`git pull --rebase ${remote} ${branch} failed${conflictedFiles.length ? ` (conflicts: ${conflictedFiles.join(', ')})` : ''}`);
-  }
-  assertOnlyExportCommitsAhead(exportPrefix);
-  if (hasDirtyTrackedOutsideExport()) {
-    throw new Error('Refusing to reset export branch while unrelated tracked files have uncommitted changes.');
-  }
-  run('git', ['reset', '--keep', `${remote}/${branch}`], { mutates: true, timeout: 30_000 });
-  run('git', ['checkout', `${remote}/${branch}`, '--', exportPrefix], { mutates: true, timeout: 30_000 });
-  return { conflictRecovered: true };
+  if (rebaseRes.stderr) process.stderr.write(rebaseRes.stderr);
+  throw new Error(`git pull --rebase ${remote} ${branch} failed${conflictedFiles.length ? ` (conflicts: ${conflictedFiles.join(', ')})` : ''}`);
 }
 
 function runExportAndApply({ forceExport = false } = {}) {
@@ -470,7 +459,8 @@ function runExportAndApply({ forceExport = false } = {}) {
     : (existsSync(snapshotPath) ? readJson(snapshotPath, 'previous snapshot') : null);
   const candidatePath = resolve(logDir, 'public-notes.candidate.json');
   const candidateRoutesPath = resolve(logDir, 'note-routes.candidate.json');
-  const statePath = resolve(logDir, 'notes-export-state.json');
+  const realStatePath = resolve(logDir, 'notes-export-state.json');
+  const statePath = dryRun ? resolve(logDir, 'notes-export-state.dryrun.json') : realStatePath;
 
   let nextSnapshot = prevSnapshot;
   let nextHealth = null;
@@ -478,6 +468,13 @@ function runExportAndApply({ forceExport = false } = {}) {
 
   if (!skipExport) {
     mkdirSync(dirname(candidatePath), { recursive: true });
+    if (dryRun) {
+      if (existsSync(realStatePath)) {
+        writeFileSync(statePath, readFileSync(realStatePath));
+      } else {
+        rmSync(statePath, { force: true });
+      }
+    }
     const beforeMediaFiles = listMediaFiles(mediaPath);
     try {
       const exportArgs = [
@@ -511,6 +508,7 @@ function runExportAndApply({ forceExport = false } = {}) {
         // Non-JSON output falls through to candidatePath check.
       }
       if (exportReport?.skipped === true) {
+        if (dryRun) rmSync(statePath, { force: true });
         return {
           skipped: true,
           targetSnapshot: prevSnapshot,
@@ -545,6 +543,7 @@ function runExportAndApply({ forceExport = false } = {}) {
       cleanupNewFiles(mediaPath, beforeMediaFiles);
       rmSync(candidatePath, { force: true });
       rmSync(candidateRoutesPath, { force: true });
+      rmSync(statePath, { force: true });
       console.log(JSON.stringify({
         changed: changedContent,
         snapshot,
@@ -607,43 +606,20 @@ if (!changed) {
   const unpushed = assertOnlyExportCommitsAhead(exportPrefix);
   if (unpushed > 0 && push && !dryRun) {
     if (syncRemote) {
-      const recovery = pullRebaseWithConflictRecovery({ allowReset: !skipExport });
-      if (recovery.conflictRecovered) {
-        exported = runExportAndApply({ forceExport: true });
-        targetSnapshot = exported.targetSnapshot;
-        health = exported.health;
-        prunedFiles = exported.prunedFiles;
-        await assertNotPublicGitHubRepoIfLocked(targetSnapshot);
-        existingPublishPaths = publishRepoPaths.filter((repoPath) => existsSync(resolve(repoRoot, repoPath)));
-        changed = porcelain(publishRepoPaths);
-        if (!changed) {
-          console.log(JSON.stringify({
-            changed: false,
-            snapshot,
-            branch,
-            pushed: false,
-            conflictRecovered: true,
-            prunedFiles,
-            health
-          }, null, 2));
-          process.exit(0);
-        }
-      }
+      pullRebaseOrAbort();
     }
-    if (!changed) {
-      assertOnlyExportCommitsAhead(exportPrefix);
-      run('git', ['push', remote, `${branch}:${branch}`], { mutates: true, timeout: 30_000 });
-      console.log(JSON.stringify({
-        changed: false,
-        snapshot,
-        branch,
-        pushed: true,
-        retriedUnpushedCommits: unpushed,
-        prunedFiles,
-        health
-      }, null, 2));
-      process.exit(0);
-    }
+    assertOnlyExportCommitsAhead(exportPrefix);
+    run('git', ['push', remote, `${branch}:${branch}`], { mutates: true, timeout: 30_000 });
+    console.log(JSON.stringify({
+      changed: false,
+      snapshot,
+      branch,
+      pushed: true,
+      retriedUnpushedCommits: unpushed,
+      prunedFiles,
+      health
+    }, null, 2));
+    process.exit(0);
   } else {
     console.log(JSON.stringify({
       changed: false,
@@ -692,31 +668,14 @@ function commitExportPaths() {
 commitExportPaths();
 
 let pushed = false;
-let conflictRecovered = false;
+const conflictRecovered = false;
 if (push) {
   if (syncRemote) {
-    const recovery = pullRebaseWithConflictRecovery({ allowReset: !skipExport });
-    if (recovery.conflictRecovered) {
-      conflictRecovered = true;
-      exported = runExportAndApply({ forceExport: true });
-      targetSnapshot = exported.targetSnapshot;
-      health = exported.health;
-      prunedFiles = exported.prunedFiles;
-      await assertNotPublicGitHubRepoIfLocked(targetSnapshot);
-      existingPublishPaths = publishRepoPaths.filter((repoPath) => existsSync(resolve(repoRoot, repoPath)));
-      changed = porcelain(publishRepoPaths);
-      if (changed) {
-        commitExportPaths();
-      }
-    }
+    pullRebaseOrAbort();
   }
   assertOnlyExportCommitsAhead(exportPrefix);
-  if (conflictRecovered && !changed) {
-    pushed = false;
-  } else {
-    run('git', ['push', remote, `${branch}:${branch}`], { mutates: true, timeout: 30_000 });
-    pushed = true;
-  }
+  run('git', ['push', remote, `${branch}:${branch}`], { mutates: true, timeout: 30_000 });
+  pushed = true;
 }
 
 mkdirSync(logDir, { recursive: true });

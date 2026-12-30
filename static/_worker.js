@@ -112,10 +112,11 @@ async function saveSettings(request, env = {}) {
     const form = await readBoundedFormData(request);
 
     let current = await readConfig({ repository, branch, token });
+    const initialConfigContent = `${JSON.stringify(current.config, null, 2)}\n`;
     let next = updateConfig(current.config, form);
     let content = `${JSON.stringify(next, null, 2)}\n`;
 
-    if (content === `${JSON.stringify(current.config, null, 2)}\n`) {
+    if (content === initialConfigContent) {
       return settingsResponse(request, wantsHtml, {
         message: 'No settings changed.',
         commit: current.sha
@@ -135,13 +136,9 @@ async function saveSettings(request, env = {}) {
     } catch (error) {
       if (!(error instanceof HttpError) || error.status !== 409) throw error;
       current = await readConfig({ repository, branch, token });
-      next = updateConfig(current.config, form);
-      content = `${JSON.stringify(next, null, 2)}\n`;
-      if (content === `${JSON.stringify(current.config, null, 2)}\n`) {
-        return settingsResponse(request, wantsHtml, {
-          message: 'No settings changed.',
-          commit: current.sha
-        });
+      const latestConfigContent = `${JSON.stringify(current.config, null, 2)}\n`;
+      if (latestConfigContent !== initialConfigContent) {
+        throw new HttpError('Settings changed remotely while you were editing. Reload /settings/ and try again.', 409);
       }
       result = await writeConfig({
         repository,
@@ -160,6 +157,9 @@ async function saveSettings(request, env = {}) {
   } catch (error) {
     if (error instanceof HttpError && error.status === 413) {
       return json({ error: error.message }, 413);
+    }
+    if (error instanceof HttpError && error.status === 409) {
+      return settingsResponse(request, wantsHtml, { error: error.message }, 409);
     }
     const message = error instanceof Error ? error.message : 'Unknown settings error.';
     return settingsResponse(request, wantsHtml, { error: message }, 400);

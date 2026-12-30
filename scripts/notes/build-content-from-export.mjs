@@ -120,9 +120,8 @@ for (const section of activeSections) {
   }
 }
 
-const previousManifest = !clean && existsSync(manifestPath)
-  ? safeReadJson(manifestPath)
-  : null;
+const existingManifest = existsSync(manifestPath) ? safeReadJson(manifestPath) : null;
+const previousManifest = !clean ? existingManifest : null;
 const generatedFiles = new Map();
 const report = {
   input,
@@ -141,15 +140,25 @@ if (clean && existsSync(contentDir)) {
   if (contentDir === resolvedRoot || contentDir === resolve('/') || resolvedRoot.startsWith(`${contentDir}${sep}`)) {
     throw new Error(`Refusing to clean unsafe content directory: ${contentDir}`);
   }
-  for (const entry of readdirSync(contentDir, { withFileTypes: true })) {
-    if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
-      rmSync(resolve(contentDir, entry.name), { force: true });
-      continue;
+  rmSync(resolve(contentDir, 'index.md'), { force: true });
+  const managedSectionDirs = new Set([...sectionSlugs.values()].filter(Boolean));
+  for (const entry of existingManifest?.files ?? []) {
+    if (!entry || entry.kind !== 'markdown' || typeof entry.path !== 'string') continue;
+    const fileTarget = resolve(contentDir, entry.path);
+    if (fileTarget.startsWith(`${contentDir}${sep}`)) {
+      rmSync(fileTarget, { force: true });
     }
-    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'responsive-media' || entry.name === 'media') continue;
-    const target = resolve(contentDir, entry.name);
+    if (entry.path.includes('/')) {
+      const [topSeg] = entry.path.split('/');
+      if (topSeg && !topSeg.startsWith('.') && topSeg !== 'media' && topSeg !== 'responsive-media') {
+        managedSectionDirs.add(topSeg);
+      }
+    }
+  }
+  for (const dirName of managedSectionDirs) {
+    const target = resolve(contentDir, dirName);
     if (!target.startsWith(`${contentDir}${sep}`)) {
-      throw new Error(`Refusing to clean unsafe section directory: ${entry.name}`);
+      throw new Error(`Refusing to clean unsafe section directory: ${dirName}`);
     }
     rmSync(target, { recursive: true, force: true });
   }
@@ -239,7 +248,9 @@ for (const section of data.sections) {
   }
 }
 
-pruneStaleMediaFiles(contentMediaDir, generatedFiles);
+if (clean) {
+  pruneStaleMediaFiles(contentMediaDir, generatedFiles);
+}
 
 const nextManifest = createPublishManifest(rootFingerprint(data.root), [...generatedFiles.values()]);
 const reconciliation = planPublishReconciliation(previousManifest, nextManifest);

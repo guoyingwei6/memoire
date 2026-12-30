@@ -165,11 +165,13 @@ min_client_version = None
 if os.path.exists(shortcuts_db):
     con = sqlite3.connect(f"file:{shortcuts_db}?mode=ro", uri=True)
     cur = con.cursor()
-    cfg_memoire, ver_memoire = read_modern_shortcut_cfg(cur, "Memoire-Sync", True)
-    if cfg_memoire is not None:
-        config = cfg_memoire
-        config_source = "Memoire-Sync"
-        min_client_version = ver_memoire
+    for candidate_name in ("Memoire-Sync", "Moire-Blog-Sync"):
+        cfg_candidate, ver_candidate = read_modern_shortcut_cfg(cur, candidate_name, True)
+        if cfg_candidate is not None:
+            config = cfg_candidate
+            config_source = candidate_name
+            min_client_version = ver_candidate
+            break
     con.close()
 
 print(json.dumps({
@@ -727,9 +729,24 @@ function main() {
 		throw new Error('Missing JS injection placeholders in shortcuts/memoire-sync.cherri.');
 	}
 
+	const localInputs = skipLocalConfig
+		? { minClientVersion: null, configSource: null, config: {} }
+		: readLocalInputs();
+	const requestedName = (process.env.MEMOIRE_SHORTCUT_NAME || '').trim();
+	if (requestedName && !/^[A-Za-z0-9._-]+$/.test(requestedName)) {
+		throw new Error('Invalid MEMOIRE_SHORTCUT_NAME.');
+	}
+	const shortcutName = requestedName || localInputs.configSource || 'Memoire-Sync';
+	const targetUnsignedPath = path.join(distDir, `${shortcutName}.unsigned.shortcut`);
+	const targetSignedPath = path.join(distDir, `${shortcutName}.shortcut`);
+
 	const noteProcessorB64 = Buffer.from(noteProcessorSrc, 'utf8').toString('base64');
 	const snapshotPlannerB64 = Buffer.from(snapshotPlannerSrc, 'utf8').toString('base64');
-	const generatedCherri = cherriSrc
+	const generatedCherri = (
+		shortcutName !== 'Memoire-Sync'
+			? cherriSrc.replace(/^#define name Memoire-Sync$/m, `#define name ${shortcutName}`)
+			: cherriSrc
+	)
 		.replaceAll('__NOTE_PROCESSOR_B64__', noteProcessorB64)
 		.replaceAll('__SNAPSHOT_PLANNER_B64__', snapshotPlannerB64);
 
@@ -737,9 +754,9 @@ function main() {
 	fs.chmodSync(tmpDir, 0o700);
 	try {
 		const tmpGeneratedCherri = path.join(tmpDir, 'memoire-sync.generated.cherri');
-		const tmpJsonPath = path.join(tmpDir, 'Memoire-Sync.unsigned.json');
-		const tmpUnsignedPath = path.join(tmpDir, 'Memoire-Sync.unsigned.shortcut');
-		const tmpSignedPath = path.join(tmpDir, 'Memoire-Sync.shortcut');
+		const tmpJsonPath = path.join(tmpDir, `${shortcutName}.unsigned.json`);
+		const tmpUnsignedPath = path.join(tmpDir, `${shortcutName}.unsigned.shortcut`);
+		const tmpSignedPath = path.join(tmpDir, `${shortcutName}.shortcut`);
 
 		fs.writeFileSync(tmpGeneratedCherri, generatedCherri, { encoding: 'utf8', mode: 0o600 });
 
@@ -758,7 +775,6 @@ function main() {
 		convertPlistToJson(tmpUnsignedPath, tmpJsonPath);
 
 		const workflow = JSON.parse(fs.readFileSync(tmpJsonPath, 'utf8'));
-		const localInputs = readLocalInputs();
 		const { config: mergedConfig, envKeys } = skipLocalConfig
 			? { config: {}, envKeys: [] }
 			: mergeEnvConfig({
@@ -794,7 +810,7 @@ function main() {
 
 		if (verifyOnly) {
 			console.log(
-				`Verified Memoire-Sync (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, verify-only=true, converter=${converterLabel}, ${configSummary}, ${bindingSummary}).`
+				`Verified ${shortcutName} (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, verify-only=true, converter=${converterLabel}, ${configSummary}, ${bindingSummary}).`
 			);
 			return;
 		}
@@ -811,21 +827,21 @@ function main() {
 			throw new Error(`Signed shortcut header mismatch: expected AEA1, got ${JSON.stringify(header)}`);
 		}
 
-		fs.renameSync(tmpSignedPath, signedShortcutPath);
-		fs.chmodSync(signedShortcutPath, 0o600);
+		fs.renameSync(tmpSignedPath, targetSignedPath);
+		fs.chmodSync(targetSignedPath, 0o600);
 
 		if (patchInfo.injectedCfgKeys.length > 0) {
-			fs.rmSync(unsignedShortcutPath, { force: true });
+			fs.rmSync(targetUnsignedPath, { force: true });
 			fs.rmSync(generatedCherriPath, { force: true });
 		} else {
 			fs.copyFileSync(tmpGeneratedCherri, generatedCherriPath);
 			fs.chmodSync(generatedCherriPath, 0o600);
-			fs.renameSync(tmpUnsignedPath, unsignedShortcutPath);
-			fs.chmodSync(unsignedShortcutPath, 0o600);
+			fs.renameSync(tmpUnsignedPath, targetUnsignedPath);
+			fs.chmodSync(targetUnsignedPath, 0o600);
 		}
 
 		console.log(
-			`Built ${path.relative(process.cwd(), signedShortcutPath)} (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, signMode=${signMode}, converter=${converterLabel}, ${configSummary}, ${bindingSummary}, header=${header}).`
+			`Built ${path.relative(process.cwd(), targetSignedPath)} (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, signMode=${signMode}, converter=${converterLabel}, ${configSummary}, ${bindingSummary}, header=${header}).`
 		);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
