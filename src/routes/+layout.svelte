@@ -408,7 +408,7 @@
           >{item.label}</a>
         {/each}
       </nav>
-      <small>Published from Apple Notes with Memoire.</small>
+      <small>Published from Apple Notes with <a class="site-footer-credit" href="https://github.com/guoyingwei6/memoire" target="_blank" rel="noreferrer">Memoire</a>.</small>
     </footer>
   {/if}
 </div>

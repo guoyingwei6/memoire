@@ -283,6 +283,23 @@ select:focus-visible {
   color: var(--accent-ink);
 }
 
+.site-footer-credit {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
+  transition:
+    color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    text-decoration-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.site-footer-credit:hover,
+.site-footer-credit:focus-visible {
+  color: var(--accent-ink);
+  text-decoration-color: currentColor;
+}
+
 .site-footer nav {
   display: flex;
   flex-wrap: wrap;
