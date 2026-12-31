@@ -4,7 +4,7 @@
 
 # Memoire
 
-**Turn your Apple Notes into a calm static website.**
+**Turn your Apple Notes into a fast static site of your own.**
 
 Write on iPhone or Mac and publish public Apple Notes straight to GitHub via the standalone `Memoire-Sync` Shortcut. Cloudflare Pages (or optional GitHub Pages) builds and serves your site at the edge.
 
@@ -132,7 +132,7 @@ pnpm verify           # Run notes:prepare once, test, check:only, build:only, an
 
 ## Acknowledgments
 
-- **[Montaigne](https://montaigne.io)** — inspiration for publishing Apple Notes folders and `index` configuration tables as a calm minimal site, and Montaigne's *Essais* name origin (*« mémoire de papier »*).
+- **[Montaigne](https://montaigne.io)** — inspiration for publishing Apple Notes folders and `index` configuration tables as a minimal static site, and Montaigne's *Essais* name origin (*« mémoire de papier »*).
 - **[Moire](https://github.com/omniomo/moire)** — original open-source Apple Notes + SvelteKit project that inspired the early architecture.
 - **[Cherri](https://github.com/electrikmilk/cherri)** — compiler language powering the standalone `Memoire-Sync` Apple Shortcut.
 
