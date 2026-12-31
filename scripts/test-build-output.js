@@ -270,6 +270,11 @@ if (siteConfig.features.footer) {
 		new RegExp(`class="site-footer-author"[^>]+settings\\/"[^>]*>${expectedAuthorHtml}<\\/a>`),
 		'the footer author must link to Settings'
 	);
+	assert.match(
+		indexHtml,
+		/<a class="site-footer-credit" href="https:\/\/github\.com\/guoyingwei6\/memoire"[^>]*>Memoire<\/a>/,
+		'the footer credit must link to the Memoire template repository'
+	);
 }
 assert.match(workerJs, /\/api\/settings\/login/, 'Cloudflare Pages worker must expose the settings login route');
 assert.match(workerJs, /\/api\/settings\/session/, 'Cloudflare Pages worker must expose the settings session route');
