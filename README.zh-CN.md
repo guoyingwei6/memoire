@@ -4,7 +4,7 @@
 
 # Memoire
 
-**把 Apple Notes 变成一处安静的静态个人网站。**
+**把 Apple Notes 变成属于你自己的极速静态网站。**
 
 在 iPhone 或 Mac 上写作，通过独立快捷指令 `Memoire-Sync` 将公开笔记直推 GitHub，再由 Cloudflare Pages（或可选的 GitHub Pages）完成构建与边缘分发。
 
@@ -132,7 +132,7 @@ pnpm verify           # 仅执行一次 notes:prepare，再运行 test、check:o
 
 ## 致谢
 
-- **[Montaigne](https://montaigne.io)** — 启发了以 Apple Notes 文件夹和 `index` 配置表发布安静极简网站的设计，项目名亦源自蒙田《随笔集》中的 *« mémoire de papier »*。
+- **[Montaigne](https://montaigne.io)** — 启发了以 Apple Notes 文件夹和 `index` 配置表发布极简静态网站的设计，项目名亦源自蒙田《随笔集》中的 *« mémoire de papier »*。
 - **[Moire](https://github.com/omniomo/moire)** — 启发早期架构的开源 Apple Notes + SvelteKit 项目。
 - **[Cherri](https://github.com/electrikmilk/cherri)** — 驱动独立苹果快捷指令 `Memoire-Sync` 的编译语言。
 

@@ -2,7 +2,7 @@
   "site": {
     "title": "Memoire",
     "author": "Memoire",
-    "description": "Turn your Apple Notes into a calm static website.",
+    "description": "Turn your Apple Notes into a fast static site of your own.",
     "domain": "https://example.com",
     "logoEmoji": "📌",
     "rtl": false
