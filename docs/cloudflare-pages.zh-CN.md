@@ -141,7 +141,7 @@ Apple Notes 的 `index` 仍然负责导航和内容结构。`Memoire-Sync` 只�
 git clone --depth 1 --branch main https://github.com/guoyingwei6/memoire.git /tmp/memoire-upstream
 for dir in src scripts shortcuts; do rm -rf "./$dir" && cp -a "/tmp/memoire-upstream/$dir" "./$dir"; done
 cp -a /tmp/memoire-upstream/.github/workflows/verify.yml .github/workflows/verify.yml
-for f in static/_worker.js static/_headers static/_routes.json .node-version moire.config.ts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json vite.config.ts; do
+for f in .gitignore static/_worker.js static/_headers static/_routes.json .node-version moire.config.ts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json vite.config.ts; do
   cp -a "/tmp/memoire-upstream/$f" "./$f"
 done
 pnpm install --frozen-lockfile && pnpm verify
